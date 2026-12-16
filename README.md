@@ -35,35 +35,36 @@ ThermalGPU formulates this problem as a Markov Decision Process (MDP) and extend
 
 ## System Architecture
 
-```text
-                  +-----------------------------------+
-                  |   Alibaba GPU Cluster Traces      |
-                  |     (data/raw -> data/processed)  |
-                  +-----------------+-----------------+
-                                    |
-                                    v
-+-----------------------------------------------------------------------+
-|  [F1] ThermalEnv & Physics Model (src/env/)                           |
-|  - RC Thermal Dynamics, CRAC Cooling, State Discretizer               |
-|  - Bonus 4: AdaptiveController                                        |
-+---+-------------------+-------------------+-------------------+-------+
-    |                   |                   |                   |
-    v                   v                   v                   v
-+---------+       +-----------+       +-----------+       +-------------+
-|  [F2]   |       |   [F3]    |       |   [F4]    |       |    [F5]     |
-| Tabular |       | PettingZoo|       | Two-Level |       |  Online RL  |
-|  RL &   |       |   MARL    |       |  Semi-MDP |       |   & Drift   |
-|Ensemble |       |           |       |    HRL    |       | Adaptation  |
-+----+----+       +-----+-----+       +-----+-----+       +------+------+
-     |                  |                   |                    |
-     +------------------+---------+---------+--------------------+
-                                  |
-                                  v (via src/interfaces/agent_contract.py)
-                  +-----------------------------------+
-                  |  [F6] 2D Floorplan GUI & Voice    |
-                  |  - Pygame Heatmap & HUD           |
-                  |  - Offline MFCC + GMM-HMM & TTS   |
-                  +-----------------------------------+
+```mermaid
+%%{init: {'theme': 'base', 'themeVariables': {'fontFamily': 'Inter, -apple-system, Segoe UI, sans-serif', 'lineColor': '#64748B', 'edgeLabelBackground': '#F8FAFC', 'tertiaryColor': '#F8FAFC'}, 'flowchart': {'curve': 'basis', 'nodeSpacing': 28, 'rankSpacing': 42, 'padding': 14}}}%%
+flowchart TB
+    DATA("Alibaba GPU Cluster Traces<br/>data/raw -> data/processed")
+
+    ENV("[F1] ThermalEnv & Physics<br/>RC Dynamics · CRAC Cooling · Adaptive")
+
+    F2("[F2] Tabular RL & Ensemble<br/>Q-Learning · SARSA · Voting")
+    F3("[F3] PettingZoo MARL<br/>Decentralized Cooling")
+    F4("[F4] Semi-MDP HRL<br/>Manager & Executor")
+    F5("[F5] Online RL & Drift<br/>Detection & Adaptation")
+
+    CONTRACT(["src/interfaces/agent_contract.py"])
+
+    GUI("[F6] 2D Floorplan GUI & Voice<br/>Pygame Heatmap & HUD · Offline Voice & TTS")
+
+    DATA --> ENV
+    ENV --> F2 & F3 & F4 & F5
+    F2 & F3 & F4 & F5 --> CONTRACT
+    CONTRACT --> GUI
+
+    classDef neutral fill:#F1F5F9,stroke:#94A3B8,stroke-width:1.5px,color:#334155
+    classDef cold fill:#EBF4FA,stroke:#6B9AC4,stroke-width:1.5px,color:#1E3A5F
+    classDef deepCold fill:#E2EDF5,stroke:#4A7BA7,stroke-width:1.5px,color:#1B365D
+    classDef focus fill:#FDF3E7,stroke:#D97706,stroke-width:2.5px,color:#7C2D12
+
+    class DATA,CONTRACT neutral
+    class ENV focus
+    class F2,F3,F4,F5 cold
+    class GUI deepCold
 ```
 
 ---
@@ -84,92 +85,33 @@ ThermalGPU formulates this problem as a Markov Decision Process (MDP) and extend
 
 ## Repository Structure
 
-```text
-ThermalGPU/
-├── README.md
-├── TASKS.md
-├── INTEGRATION.md
-├── requirements.txt
-├── .gitignore
-├── app.py                              # [F6] GUI & Voice application entrypoint
-├── data/
-│   ├── raw/.gitkeep                    # Raw Alibaba trace files (gitignored)
-│   └── processed/.gitkeep              # Preprocessed workload traces (gitignored)
-├── models/.gitkeep                     # Saved Q-tables, HMMs, checkpoints (gitignored)
-├── results/.gitkeep                    # Benchmark CSVs and plots (gitignored)
-├── src/
-│   ├── __init__.py
-│   ├── interfaces/                     # [SHARED] Abstract contracts
-│   │   ├── __init__.py
-│   │   ├── env_contract.py
-│   │   └── agent_contract.py
-│   ├── data/                           # [F1] Alibaba trace pipeline
-│   │   ├── __init__.py
-│   │   ├── alibaba_preprocessor.py
-│   │   └── trace_loader.py
-│   ├── env/                            # [F1] Physics, Env & Bonus 4 (Adaptive Env)
-│   │   ├── __init__.py
-│   │   ├── physics_model.py
-│   │   ├── state_discretizer.py
-│   │   ├── thermal_env.py
-│   │   └── adaptive_controller.py
-│   ├── agents/                         # [F2] Core Tabular RL, Baselines & Ensemble
-│   │   ├── __init__.py
-│   │   ├── baselines/
-│   │   │   ├── __init__.py
-│   │   │   ├── greedy_best_fit.py
-│   │   │   └── coolest_rack.py
-│   │   ├── tabular/
-│   │   │   ├── __init__.py
-│   │   │   ├── q_learning.py
-│   │   │   ├── sarsa.py
-│   │   │   └── expected_sarsa.py
-│   │   └── ensemble/
-│   │       ├── __init__.py
-│   │       ├── q_averaging.py
-│   │       └── majority_voting.py
-│   ├── eval/                           # [F2] Multi-seed benchmarking & plotting
-│   │   ├── __init__.py
-│   │   ├── benchmark_runner.py
-│   │   └── metrics_plotter.py
-│   ├── marl/                           # [F3] Bonus 2: PettingZoo MARL
-│   │   ├── __init__.py
-│   │   ├── pettingzoo_env.py
-│   │   ├── cooling_agent.py
-│   │   ├── marl_trainer.py
-│   │   └── marl_benchmark.py
-│   ├── hrl/                            # [F4] Bonus 5: Two-Level Semi-MDP HRL
-│   │   ├── __init__.py
-│   │   ├── semi_mdp_wrapper.py
-│   │   ├── high_level_manager.py
-│   │   ├── low_level_executor.py
-│   │   └── hrl_trainer.py
-│   ├── online_rl/                      # [F5] Bonus 3: Online RL & Drift Adaptation
-│   │   ├── __init__.py
-│   │   ├── drift_injector.py
-│   │   ├── drift_detector.py
-│   │   ├── online_learner.py
-│   │   └── online_benchmark.py
-│   ├── voice/                          # [F6] Bonus 1: Offline MFCC + GMM-HMM & TTS
-│   │   ├── __init__.py
-│   │   ├── mfcc_extractor.py
-│   │   ├── gmm_hmm_model.py
-│   │   ├── voice_listener.py
-│   │   └── tts_speaker.py
-│   └── gui/                            # [F6] 2D Data Center Floorplan GUI
-│       ├── __init__.py
-│       ├── floorplan_app.py
-│       ├── heatmap_renderer.py
-│       ├── hud_panel.py
-│       └── agent_bridge.py
-└── tests/
-    ├── __init__.py
-    ├── test_env.py                     # [F1]
-    ├── test_tabular_ensemble.py        # [F2]
-    ├── test_marl.py                    # [F3]
-    ├── test_hrl.py                     # [F4]
-    ├── test_online_rl.py               # [F5]
-    └── test_voice_gui.py               # [F6]
+```mermaid
+%%{init: {'theme': 'base', 'themeVariables': {'fontFamily': 'Inter, -apple-system, Segoe UI, sans-serif', 'lineColor': '#64748B', 'edgeLabelBackground': '#F8FAFC', 'tertiaryColor': '#F8FAFC'}, 'flowchart': {'curve': 'basis', 'nodeSpacing': 26, 'rankSpacing': 42, 'padding': 14}}}%%
+flowchart TB
+    ROOT("ThermalGPU/")
+
+    DOCS("Entry, Docs & Tests<br/>app.py · README · TASKS · tests/")
+    CONTRACTS("src/interfaces/ [SHARED]<br/>env_contract.py · agent_contract.py")
+    ARTIFACTS("Runtime Artifacts<br/>data/ · models/ · results/")
+
+    P1("src/data/ & src/env/<br/>[F1] Traces · Physics · Env")
+    P2("src/agents/ & src/eval/<br/>[F2] Tabular · Ensemble · Eval")
+    P3("src/marl/ · hrl/ · online_rl/<br/>[F3] MARL · [F4] HRL · [F5] Online")
+    P4("src/voice/ & src/gui/<br/>[F6] Voice & 2D Floorplan")
+
+    ROOT --> DOCS & CONTRACTS & ARTIFACTS
+    CONTRACTS --> P1 & P2 & P3 & P4
+
+    classDef neutral fill:#F1F5F9,stroke:#94A3B8,stroke-width:1.5px,color:#334155
+    classDef cold fill:#EBF4FA,stroke:#6B9AC4,stroke-width:1.5px,color:#1E3A5F
+    classDef deepCold fill:#E2EDF5,stroke:#4A7BA7,stroke-width:1.5px,color:#1B365D
+    classDef focus fill:#FDF3E7,stroke:#D97706,stroke-width:2.5px,color:#7C2D12
+
+    class ROOT deepCold
+    class DOCS,ARTIFACTS neutral
+    class CONTRACTS focus
+    class P1,P2,P3 cold
+    class P4 deepCold
 ```
 
 ---
