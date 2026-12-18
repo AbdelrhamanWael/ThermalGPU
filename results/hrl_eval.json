@@ -1,0 +1,247 @@
+{
+  "config": {
+    "env": "ThermalGPUEnv(EnvConfig()) official defaults",
+    "train_episodes": 1000,
+    "test_episodes": 20,
+    "train_seed": 42,
+    "eval_seed": 100,
+    "epsilon_start": 1.0,
+    "epsilon_end": 0.05,
+    "max_option_duration": 20,
+    "gamma": 0.99
+  },
+  "training": {
+    "elapsed_seconds": 1194.8396592140198,
+    "avg_reward": -190.98804756409515,
+    "avg_jobs_completed": 706.262,
+    "total_throttling_count": 123666,
+    "mode_usage_distribution": {
+      "ECO_POWER_CAP": 0.1392871217165609,
+      "BALANCED_SLA": 0.7179333867833507,
+      "MAX_THROUGHPUT": 0.14277949150008834
+    },
+    "final_manager_epsilon": 0.05,
+    "final_executor_epsilon": 0.050000000003038544
+  },
+  "evaluation": {
+    "episodes": 20,
+    "seed": 100,
+    "max_option_duration": 20,
+    "avg_reward": -179.35283355300396,
+    "avg_jobs_completed": 709.6,
+    "sla_success_rate": 100.0,
+    "throttling_count": 0,
+    "total_violations": 0,
+    "mode_usage_distribution": {
+      "ECO_POWER_CAP": 0.0,
+      "BALANCED_SLA": 0.9722222222222222,
+      "MAX_THROUGHPUT": 0.027777777777777776
+    }
+  },
+  "per_episode": [
+    {
+      "episode": 0,
+      "seed": 100,
+      "reward": -176.08393833059213,
+      "jobs_completed": 704,
+      "jobs_dropped": 0,
+      "sla_success_rate": 1.0,
+      "throttling_count": 0,
+      "total_violations": 0
+    },
+    {
+      "episode": 1,
+      "seed": 101,
+      "reward": -186.2127417864867,
+      "jobs_completed": 734,
+      "jobs_dropped": 0,
+      "sla_success_rate": 1.0,
+      "throttling_count": 0,
+      "total_violations": 0
+    },
+    {
+      "episode": 2,
+      "seed": 102,
+      "reward": -182.0560064128024,
+      "jobs_completed": 751,
+      "jobs_dropped": 0,
+      "sla_success_rate": 1.0,
+      "throttling_count": 0,
+      "total_violations": 0
+    },
+    {
+      "episode": 3,
+      "seed": 103,
+      "reward": -183.7551484313712,
+      "jobs_completed": 715,
+      "jobs_dropped": 0,
+      "sla_success_rate": 1.0,
+      "throttling_count": 0,
+      "total_violations": 0
+    },
+    {
+      "episode": 4,
+      "seed": 104,
+      "reward": -171.5908959155796,
+      "jobs_completed": 733,
+      "jobs_dropped": 0,
+      "sla_success_rate": 1.0,
+      "throttling_count": 0,
+      "total_violations": 0
+    },
+    {
+      "episode": 5,
+      "seed": 105,
+      "reward": -178.49248827513796,
+      "jobs_completed": 687,
+      "jobs_dropped": 0,
+      "sla_success_rate": 1.0,
+      "throttling_count": 0,
+      "total_violations": 0
+    },
+    {
+      "episode": 6,
+      "seed": 106,
+      "reward": -181.87464154189982,
+      "jobs_completed": 718,
+      "jobs_dropped": 0,
+      "sla_success_rate": 1.0,
+      "throttling_count": 0,
+      "total_violations": 0
+    },
+    {
+      "episode": 7,
+      "seed": 107,
+      "reward": -173.760827225473,
+      "jobs_completed": 710,
+      "jobs_dropped": 0,
+      "sla_success_rate": 1.0,
+      "throttling_count": 0,
+      "total_violations": 0
+    },
+    {
+      "episode": 8,
+      "seed": 108,
+      "reward": -179.6735583329831,
+      "jobs_completed": 728,
+      "jobs_dropped": 0,
+      "sla_success_rate": 1.0,
+      "throttling_count": 0,
+      "total_violations": 0
+    },
+    {
+      "episode": 9,
+      "seed": 109,
+      "reward": -181.0536881057718,
+      "jobs_completed": 748,
+      "jobs_dropped": 0,
+      "sla_success_rate": 1.0,
+      "throttling_count": 0,
+      "total_violations": 0
+    },
+    {
+      "episode": 10,
+      "seed": 110,
+      "reward": -177.64540825350392,
+      "jobs_completed": 674,
+      "jobs_dropped": 0,
+      "sla_success_rate": 1.0,
+      "throttling_count": 0,
+      "total_violations": 0
+    },
+    {
+      "episode": 11,
+      "seed": 111,
+      "reward": -180.4133961933666,
+      "jobs_completed": 681,
+      "jobs_dropped": 0,
+      "sla_success_rate": 1.0,
+      "throttling_count": 0,
+      "total_violations": 0
+    },
+    {
+      "episode": 12,
+      "seed": 112,
+      "reward": -172.69964838355097,
+      "jobs_completed": 708,
+      "jobs_dropped": 0,
+      "sla_success_rate": 1.0,
+      "throttling_count": 0,
+      "total_violations": 0
+    },
+    {
+      "episode": 13,
+      "seed": 113,
+      "reward": -180.27437801764302,
+      "jobs_completed": 711,
+      "jobs_dropped": 0,
+      "sla_success_rate": 1.0,
+      "throttling_count": 0,
+      "total_violations": 0
+    },
+    {
+      "episode": 14,
+      "seed": 114,
+      "reward": -188.43303759826443,
+      "jobs_completed": 722,
+      "jobs_dropped": 0,
+      "sla_success_rate": 1.0,
+      "throttling_count": 0,
+      "total_violations": 0
+    },
+    {
+      "episode": 15,
+      "seed": 115,
+      "reward": -179.96580699969454,
+      "jobs_completed": 704,
+      "jobs_dropped": 0,
+      "sla_success_rate": 1.0,
+      "throttling_count": 0,
+      "total_violations": 0
+    },
+    {
+      "episode": 16,
+      "seed": 116,
+      "reward": -171.92666964975115,
+      "jobs_completed": 660,
+      "jobs_dropped": 0,
+      "sla_success_rate": 1.0,
+      "throttling_count": 0,
+      "total_violations": 0
+    },
+    {
+      "episode": 17,
+      "seed": 117,
+      "reward": -174.1991258860972,
+      "jobs_completed": 691,
+      "jobs_dropped": 0,
+      "sla_success_rate": 1.0,
+      "throttling_count": 0,
+      "total_violations": 0
+    },
+    {
+      "episode": 18,
+      "seed": 118,
+      "reward": -185.07187093130617,
+      "jobs_completed": 697,
+      "jobs_dropped": 0,
+      "sla_success_rate": 1.0,
+      "throttling_count": 0,
+      "total_violations": 0
+    },
+    {
+      "episode": 19,
+      "seed": 119,
+      "reward": -181.87339478880384,
+      "jobs_completed": 716,
+      "jobs_dropped": 0,
+      "sla_success_rate": 1.0,
+      "throttling_count": 0,
+      "total_violations": 0
+    }
+  ],
+  "checkpoints": {
+    "manager": "models\\hrl_manager.npy",
+    "executor": "models\\hrl_executor.npy"
+  }
+}
