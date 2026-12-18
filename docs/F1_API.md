@@ -83,6 +83,26 @@ bin (`<60, <75, <83, ≥83 °C`) and load bin (`empty, ≤50%, <100%, full`),
 followed by a queue bin (`0, 1–2, 3–5, 6+`) and the current cooling index or
 indices. The bin edges are set in `EnvConfig`.
 
+`StateDiscretizer` (`src/env/state_discretizer.py`) is the tabular wrapper
+for F2/F4/F5. It only calls the env methods above, so it always agrees with
+them:
+
+```python
+from src.env import StateDiscretizer
+
+disc = StateDiscretizer(env)
+q = defaultdict(lambda: np.zeros(env.n_flat_actions))   # from collections
+s = disc.index()        # == env.discrete_state_index(), in [0, disc.n_states)
+code = disc.encode()    # == env.discrete_state()
+```
+
+`disc.sizes` is `env.discrete_state_sizes`, and the module-level
+`discretize(env)` returns the index. The default config has 1,048,576
+states (16 temp/load combinations per rack for 4 racks, × 4 queue bins × 4
+cooling levels), most of them never visited, so keep the Q-table in a dict
+as above, or use a coarser `EnvConfig` (fewer racks or bins) for a dense
+array.
+
 ### Reward
 
 ```
@@ -102,12 +122,52 @@ Each term for the current step is in `info["reward_terms"]`.
 
 ### `info`
 
-`t`, `reward_terms`, `invalid_action`, `queue_len`, `running`,
+Every `reset()` and `step()` returns these 8 team contract keys
+(INTEGRATION.md 1.1, `REQUIRED_INFO_KEYS` in `src/interfaces/env_contract.py`):
+
+| Key | Type | Value |
+|---|---|---|
+| `rack_temps` | `np.ndarray (n_racks,)` | hottest GPU in each rack, °C |
+| `rack_utils` | `np.ndarray (n_racks,)` | mean GPU utilization per rack, 0–1 |
+| `cooling_power_kw` | `float` | cooling power during the last step (after `reset()`: at the initial cooling level) |
+| `compute_power_kw` | `float` | GPU power during the last step (0.0 after `reset()`) |
+| `queue_length` | `int` | jobs waiting |
+| `sla_violations` | `int` | GPUs that hit `t_max` during the last step |
+| `pue` | `float` | episode PUE so far |
+| `step_index` | `int` | steps taken in this episode (same as `t`) |
+
+Also: `t`, `reward_terms`, `invalid_action`, `queue_len`, `running`,
 `jobs_completed`, `jobs_dropped`, `jobs_preempted`, `mean_wait`,
-`total_energy_kwh`, `pue`, `total_violations`, `stats` (the physics
+`total_energy_kwh`, `total_violations` (episode total), `stats` (the physics
 `StepStats` for this step), `conditions` (ambient temperature, cooling
 efficiency, maintenance GPUs, active events), `racks` (one `rack_view` per
 rack) and `discrete_state`.
+
+### `get_state_snapshot()`
+
+`env.get_state_snapshot()` returns a `StateSnapshot` dict (see
+`src/interfaces/env_contract.py`) with the full continuous state, for the
+GUI, MARL and drift detection. It changes nothing and can be called at any
+time:
+
+`step_index`, `t`, `max_steps`, `ambient_temp`, `rack_temps`,
+`rack_inlet_temps`, `rack_cooling_levels`, `rack_utils`, `free_gpus`,
+`throttled_gpus`, `offline_gpus` (room totals), `cooling_power_kw`,
+`compute_power_kw`, `pue`, `queue_length`, `running_jobs`, `jobs_completed`,
+`total_violations`, `sla_violations`, `conditions`, `discrete_state`.
+
+Every key that is also in `info` holds the same value as the `info` from the
+last `reset()`/`step()`, power and `sla_violations` included (last step,
+not instantaneous).
+
+### Contracts (`src/interfaces/`)
+
+`ThermalEnvContract` (env_contract.py) is a runtime-checkable Protocol that
+`ThermalGPUEnv` satisfies: `isinstance(env, ThermalEnvContract)`. Wrappers
+should satisfy it too. `AgentContract` (agent_contract.py) is what F2–F5
+agents implement (`select_action`, `update`, `save`, `load`,
+`get_metadata`). To benchmark a baseline through it, wrap it:
+`as_agent(CoolestFirstPolicy(), env)`; the policy itself is unchanged.
 
 ### Hooks for each feature
 
@@ -117,7 +177,7 @@ rack) and `discrete_state`.
 | F3 MARL | `per_rack_cooling: true`, `env.rack_view(rack_id)`, `info["racks"]` |
 | F4 HRL | `env.apply_cooling(idx)` and `env.place_job(target)` can be called separately, then `env.advance()`. `step()` is just those three calls. |
 | F5 Online RL / drift | `env.set_ambient(T)`, `info["conditions"]`, the `adaptive:` config. Cooling efficiency is deliberately hidden from the observation, so agents must detect a failure from temperatures. |
-| F6 GUI | `env.dc` (racks and GPUs with live temperatures), `StepLogger` CSV, `info["racks"]` |
+| F6 GUI | `env.get_state_snapshot()` for a ready-made state dict, or `env.dc` (racks and GPUs with live temperatures) for anything else; `StepLogger` CSV, `info["racks"]` |
 
 ## Physics (src/env/physics_model.py)
 
@@ -242,6 +302,7 @@ src/data/
 src/env/
   physics_model.py          GPU / Rack / DataCenter RC physics (Task 1.1)
   thermal_env.py            ThermalGPUEnv (Gymnasium)          (Task 1.2)
+  state_discretizer.py      StateDiscretizer for tabular RL
   workload.py               Job, SyntheticWorkload, TraceWorkload
   adaptive_controller.py    mid-episode events (Bonus 4)       (Task 1.6)
 src/config.py               YAML config, seeding, StepLogger
