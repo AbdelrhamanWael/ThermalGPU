@@ -1,4 +1,4 @@
-from .thermal_env import EnvConfig, RewardWeights, ThermalGPUEnv
+from .thermal_env import EnvConfig, RewardWeights, TariffConfig, ThermalGPUEnv
 from .adaptive_controller import AdaptiveConfig, Event, EventScheduler
 from .physics_model import GPU, DataCenter, Rack, StepStats, ThermalParams
 from .state_discretizer import StateDiscretizer, discretize
@@ -17,6 +17,7 @@ __all__ = [
     "StateDiscretizer",
     "StepStats",
     "SyntheticWorkload",
+    "TariffConfig",
     "ThermalGPUEnv",
     "ThermalParams",
     "TraceWorkload",

@@ -114,6 +114,23 @@ reward = −( energy_kWh·w_energy + throttled_GPUs·w_throttle + violations·w_
 The weights are in `RewardWeights` (or the `reward:` section of the config).
 Each term for the current step is in `info["reward_terms"]`.
 
+**Optional tariff (off by default).** `EnvConfig(tariff=TariffConfig(...))`
+or a top-level `tariff:` config section makes energy cost more at peak
+times: the energy term of the step taken at time `t` is multiplied by
+`peak_multiplier` when `t % cycle_steps < peak_steps`. `info` reports the rate
+used (`tariff_multiplier`) and the next action's rate
+(`next_tariff_multiplier`), so reward and info always agree. Nothing else
+changes; `total_energy_kwh` still counts kWh. With the default
+`peak_multiplier: 1.0` there is no peak and rewards are bit-identical to
+before. Example (commented out in `configs/adaptive.yaml`):
+
+```yaml
+tariff:
+  peak_multiplier: 2.2   # >= 1.0
+  peak_steps: 40
+  cycle_steps: 80
+```
+
 ### Episode end
 
 * `truncated` once `max_steps` is reached (default 1440 = one day at 60 s steps).
@@ -141,7 +158,10 @@ Also: `t`, `reward_terms`, `invalid_action`, `queue_len`, `running`,
 `total_energy_kwh`, `total_violations` (episode total), `stats` (the physics
 `StepStats` for this step), `conditions` (ambient temperature, cooling
 efficiency, maintenance GPUs, active events), `racks` (one `rack_view` per
-rack) and `discrete_state`.
+rack), `discrete_state`, and the tariff keys: `tariff_multiplier` /
+`tariff_is_peak` (the rate this step's energy was billed at; 1.0 / `False`
+after `reset()` and while the tariff is off) and `next_tariff_multiplier`
+(the rate at the new `t`, i.e. what the next action will pay).
 
 ### `get_state_snapshot()`
 
@@ -154,7 +174,8 @@ time:
 `rack_inlet_temps`, `rack_cooling_levels`, `rack_utils`, `free_gpus`,
 `throttled_gpus`, `offline_gpus` (room totals), `cooling_power_kw`,
 `compute_power_kw`, `pue`, `queue_length`, `running_jobs`, `jobs_completed`,
-`total_violations`, `sla_violations`, `conditions`, `discrete_state`.
+`total_violations`, `sla_violations`, `conditions`, `discrete_state`,
+`tariff_multiplier`, `tariff_is_peak`, `next_tariff_multiplier`.
 
 Every key that is also in `info` holds the same value as the `info` from the
 last `reset()`/`step()`, power and `sla_violations` included (last step,

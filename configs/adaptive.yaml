@@ -22,3 +22,10 @@ adaptive:
     - {type: load_spike,      start: 700, duration: 60,  magnitude: 2.0}
     - {type: ambient_shift,   start: 900, duration: 200, magnitude: 6.0}
     - {type: gpu_offline,     start: 1000, duration: 90, target: 5}
+
+# Optional time-of-use electricity tariff (off unless uncommented): energy
+# costs peak_multiplier x on steps where t % cycle_steps < peak_steps.
+# tariff:
+#   peak_multiplier: 2.2
+#   peak_steps: 40
+#   cycle_steps: 80

@@ -70,6 +70,37 @@ class RewardWeights:
     complete: float = 0.1     # bonus per finished job
 
 
+@dataclass(frozen=True)
+class TariffConfig:
+    """Time-of-use electricity price, applied to the energy term of the reward.
+
+    Peak when ``t % cycle_steps < peak_steps``. Off by default: with
+    ``peak_multiplier == 1.0`` there is no peak and the reward is unchanged.
+    """
+
+    peak_multiplier: float = 1.0   # energy cost multiplier on peak steps (>= 1)
+    peak_steps: int = 40
+    cycle_steps: int = 80
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.peak_multiplier) and self.peak_multiplier >= 1.0):
+            raise ValueError("tariff peak_multiplier must be >= 1.0")
+        if self.cycle_steps < 1:
+            raise ValueError("tariff cycle_steps must be >= 1")
+        if not 0 <= self.peak_steps <= self.cycle_steps:
+            raise ValueError("tariff peak_steps must be in [0, cycle_steps]")
+
+    @property
+    def enabled(self) -> bool:
+        return self.peak_multiplier > 1.0
+
+    def is_peak(self, t: int) -> bool:
+        return self.enabled and t % self.cycle_steps < self.peak_steps
+
+    def multiplier(self, t: int) -> float:
+        return self.peak_multiplier if self.is_peak(t) else 1.0
+
+
 @dataclass
 class EnvConfig:
     n_racks: int = 4
@@ -90,8 +121,13 @@ class EnvConfig:
     temp_bin_edges: tuple[float, ...] = (60.0, 75.0, 83.0)
     load_bin_edges: tuple[float, ...] = (1e-9, 0.5, 1.0 - 1e-9)
     queue_bin_edges: tuple[int, ...] = (1, 3, 6)
+    tariff: TariffConfig = field(default_factory=TariffConfig)   # off by default
 
     def __post_init__(self) -> None:
+        if isinstance(self.tariff, dict):
+            self.tariff = TariffConfig(**self.tariff)
+        if not isinstance(self.tariff, TariffConfig):
+            raise ValueError("tariff must be a TariffConfig")
         if self.placement not in ("rack", "gpu"):
             raise ValueError("placement must be 'rack' or 'gpu'")
         if not self.cooling_levels or any(not 0.0 <= c <= 1.0 for c in self.cooling_levels):
@@ -156,6 +192,7 @@ class ThermalGPUEnv(gym.Env):
         self._spike_rate = 0.0
         self._next_spike_id = SPIKE_JOB_ID_BASE
         self.conditions: dict = {}
+        self._last_tariff = (1.0, False)        # (multiplier, peak) of the last step billed
         self.cooling_idx = [len(self.cfg.cooling_levels) - 1] * (
             self.cfg.n_racks if self.cfg.per_rack_cooling else 1
         )
@@ -247,6 +284,9 @@ class ThermalGPUEnv(gym.Env):
                 self.completed.append(job)
                 finished += 1
         self.jobs_dropped += dropped
+        # Bill this step at the price in force when its action was taken (time t).
+        tariff = self.cfg.tariff.multiplier(self.t)
+        self._last_tariff = (tariff, self.cfg.tariff.is_peak(self.t))
 
         self.t += 1
         self._apply_conditions()
@@ -254,7 +294,7 @@ class ThermalGPUEnv(gym.Env):
 
         w = self.cfg.reward
         terms = {
-            "energy": -w.energy * (stats.it_energy + stats.cooling_energy) / 3.6e6,
+            "energy": -w.energy * (stats.it_energy + stats.cooling_energy) / 3.6e6 * tariff,
             "throttle": -w.throttle * stats.throttled_gpus,
             "violation": -w.violation * stats.violations,
             "wait": -w.wait * len(self.queue),
@@ -378,6 +418,9 @@ class ThermalGPUEnv(gym.Env):
             "sla_violations": stats.violations if stats is not None else 0,
             "conditions": dict(self.conditions),
             "discrete_state": self.discrete_state(),
+            "tariff_multiplier": self._last_tariff[0],
+            "tariff_is_peak": self._last_tariff[1],
+            "next_tariff_multiplier": self.cfg.tariff.multiplier(self.t),
         }
 
     # -------------------------------------------------------- adaptive events
@@ -456,4 +499,10 @@ class ThermalGPUEnv(gym.Env):
             "queue_length": len(self.queue),
             "sla_violations": stats.violations if stats is not None else 0,
             "step_index": self.t,
+            # --- optional tariff (EnvConfig.tariff) ---
+            # rate this step's energy was billed at (1.0 / False after reset)
+            "tariff_multiplier": self._last_tariff[0],
+            "tariff_is_peak": self._last_tariff[1],
+            # rate at the new t: what the next action will pay
+            "next_tariff_multiplier": self.cfg.tariff.multiplier(self.t),
         }

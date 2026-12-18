@@ -12,6 +12,7 @@ silently):
     reward:    RewardWeights fields
     workload:  type: synthetic | trace, plus that workload's options
     adaptive:  AdaptiveConfig fields; events: list of Event dicts
+    tariff:    TariffConfig fields (peak_multiplier, peak_steps, cycle_steps); off if absent
     logging:   csv_path: runs/log.csv
 """
 
@@ -28,14 +29,14 @@ import gymnasium as gym
 import numpy as np
 import yaml
 
-from .env.thermal_env import EnvConfig, RewardWeights, ThermalGPUEnv
+from .env.thermal_env import EnvConfig, RewardWeights, TariffConfig, ThermalGPUEnv
 from .env.adaptive_controller import AdaptiveConfig, Event
 from .env.physics_model import ThermalParams
 from .env.workload import SyntheticWorkload, TraceWorkload
 
-TOP_KEYS = {"seed", "env", "thermal", "reward", "workload", "adaptive", "logging"}
+TOP_KEYS = {"seed", "env", "thermal", "reward", "workload", "adaptive", "tariff", "logging"}
 ENV_KEYS = {f.name for f in dataclasses.fields(EnvConfig)} - {
-    "thermal", "reward", "workload", "adaptive"}
+    "thermal", "reward", "workload", "adaptive", "tariff"}
 SYNTH_KEYS = {"type", "arrival_rate", "mean_duration", "util_range"}
 TRACE_KEYS = {
     "type", "task_table", "job_table", "cache_dir", "split", "train_frac",
@@ -93,6 +94,7 @@ def build_env_config(raw: dict, base_dir: Optional[Path] = None) -> EnvConfig:
             env_kw[k] = tuple(env_kw[k])
     thermal = _build(ThermalParams, "thermal", _section(raw, "thermal"))
     reward = _build(RewardWeights, "reward", _section(raw, "reward"))
+    tariff = _build(TariffConfig, "tariff", _section(raw, "tariff"))
 
     adaptive = None
     if raw.get("adaptive"):
@@ -108,7 +110,7 @@ def build_env_config(raw: dict, base_dir: Optional[Path] = None) -> EnvConfig:
     workload = build_workload(_section(raw, "workload"), thermal.dt, n_gpus, base_dir)
     try:
         return EnvConfig(**env_kw, thermal=thermal, reward=reward,
-                         workload=workload, adaptive=adaptive)
+                         workload=workload, adaptive=adaptive, tariff=tariff)
     except (TypeError, ValueError) as e:
         raise ConfigError(f"invalid 'env': {e}") from e
 
