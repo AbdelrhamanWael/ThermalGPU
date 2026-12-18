@@ -103,6 +103,40 @@ cooling levels), most of them never visited, so keep the Q-table in a dict
 as above, or use a coarser `EnvConfig` (fewer racks or bins) for a dense
 array.
 
+### CompactStateDiscretizer (768 states)
+
+`CompactStateDiscretizer` (in `src/env/state_discretizer.py`) aggregates
+`env.discrete_state()` into five components. `env.discrete_state()` itself is
+unchanged.
+
+| Component | Values | From `discrete_state()` |
+|---|---|---|
+| `hot` | 0–3 | max rack temp bin, clamped to 0–3 |
+| `load` | 0–3 | round(mean of the rack load bins), clamped |
+| `queue` | 0–3 | queue bin, clamped |
+| `cooling` | 0–3 | round(mean of the cooling indices), clamped |
+| `zone` | 0–2 | 2 if several racks share the hottest bin or it is 0; else 0 if that rack is in the first half (`< max(1, n_racks // 2)`), 1 otherwise |
+
+`index = (((hot·4 + load)·4 + queue)·4 + cooling)·3 + zone`, so `SIZES = (4, 4, 4, 4, 3)`
+and `N_STATES = 768`. `round` is Python's (halves go to the even number).
+
+```python
+from src.env.state_discretizer import CompactStateDiscretizer
+
+c = CompactStateDiscretizer.from_env(env)   # uses env.cfg.n_racks
+s = c.encode()                             # current state -> int in [0, 768)
+c.components()                             # (hot, load, queue, cooling, zone)
+c.decode(s)                                # same tuple, from the index
+c.encode(some_discrete_state_tuple)        # any saved tuple (length 2n+2 or 3n+1)
+```
+
+It mirrors F4's encoding (`SemiMDPWrapper.encode_discrete_state`) exactly, and
+F4 can import it instead of keeping its own `NUM_STATES = 3072` in
+`src/hrl/low_level_executor.py`. The five components span indices 0–767; F4's
+table is allocated at 3,072 rows (`CompactStateDiscretizer.F4_TABLE_SIZE`),
+so the upper three quarters are never visited, and an existing checkpoint can
+be sliced with `q[:, :768]`.
+
 ### Reward
 
 ```
