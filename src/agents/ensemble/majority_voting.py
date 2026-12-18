@@ -33,5 +33,6 @@ class MajorityVotingEnsemble(EnsembleAgent):
             raise ValueError("no votes to count")
         return int(min(tally.items(), key=lambda item: (-item[1], item[0]))[0])
 
-    def select_action(self, obs, info: Optional[Mapping] = None, explore: bool = False):
+    def select_action(self, obs, info: Optional[Mapping] = None,
+                      explore: bool = False) -> np.ndarray:
         return self.flat_action(self.winner(self.votes(obs, info)))

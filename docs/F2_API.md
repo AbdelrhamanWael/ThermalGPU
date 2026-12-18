@@ -44,6 +44,10 @@ python -m src.eval.benchmark_runner --config configs/f2_benchmark.yaml \
 
 * **State** — `info["discrete_state"]` from the F1 env, flattened with
   `env.discrete_state_sizes`. `TabularAgent.from_env(env)` wires the sizes up.
+  Pass `state_spec=StateSpec.from_env(env, include_cooling=False)` to use your
+  own bins instead; `StateSpec` reproduces the env's discretisation exactly when
+  it is built from the env's bins, and dropping the cooling index removes the
+  agent's own previous action from the state.
 * **Action** — the flat index of the `MultiDiscrete` action
   (`env.n_flat_actions`, `env.flat_to_action`). `select_action` returns the
   `MultiDiscrete` array the env expects.
@@ -65,7 +69,9 @@ python -m src.eval.benchmark_runner --config configs/f2_benchmark.yaml \
 Hyperparameters (`TabularHyperparams`, per agent): `alpha=0.1`, `gamma=0.99`,
 `epsilon=1.0`, `epsilon_min=0.05`, `epsilon_decay=0.995` (multiplied in at the
 end of every episode), `initial_value=0.0` (set it positive for optimistic
-initialisation). The benchmark uses `alpha=0.2`, `gamma=0.95`, `decay=0.99`.
+initialisation) and `queue_potential=0.0` (potential-based shaping, see the
+results section). The benchmark uses `alpha=0.2`, `gamma=0.9`, `decay=0.995`,
+`queue_potential=0.2`.
 
 The table is **sparse** (`dict[state] -> np.ndarray[n_actions]`) by default:
 the default 4x8 config has ~1M discrete states, so a dense table would be
@@ -113,24 +119,51 @@ manifest plus one member checkpoint per member, and `load` rebuilds them.
 
 ## Measured results (configs/f2_benchmark.yaml, seeds 0-2, 400 episodes)
 
-| Agent | Return (mean ± std) | SLA | Throttled GPU-steps | kWh | PUE |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| greedy_best_fit | -12.90 ± 1.33 | 1.000 | 0.0 | 18.18 | 1.73 |
-| coolest_rack | -12.85 ± 1.33 | 1.000 | 0.0 | 18.13 | 1.72 |
-| q_learning | -15.66 ± 2.32 | 1.000 | 23.3 | 17.36 | 1.64 |
-| sarsa | -20.01 ± 6.25 | 1.000 | 45.3 | 17.87 | 1.70 |
-| expected_sarsa | -16.37 ± 3.72 | 1.000 | 42.0 | 16.97 | 1.61 |
-| ensemble_q_averaging | -29.19 ± 12.02 | 1.000 | 78.7 | 15.66 | 1.62 |
-| ensemble_majority_voting | -16.38 ± 3.40 | 1.000 | 70.0 | 15.86 | 1.53 |
+| Agent | Return (mean +/- std) | vs coolest_rack | SLA | Throttled GPU-steps | kWh | PUE |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| greedy_best_fit | -12.90 +/- 1.33 | -0.04 | 1.000 | 0.0 | 18.18 | 1.73 |
+| coolest_rack | -12.85 +/- 1.33 | 0.00 | 1.000 | 0.0 | 18.13 | 1.72 |
+| **q_learning** | **-12.38 +/- 1.96** | **+0.47** | 1.000 | 27.0 | 16.23 | 1.54 |
+| expected_sarsa | -13.03 +/- 1.96 | -0.17 | 1.000 | 38.7 | 16.26 | 1.54 |
+| ensemble_majority_voting | -13.68 +/- 2.37 | -0.83 | 1.000 | 52.3 | 16.25 | 1.54 |
+| ensemble_q_averaging | -13.85 +/- 1.59 | -1.00 | 1.000 | 33.0 | 16.97 | 1.62 |
+| sarsa | -16.64 +/- 2.50 | -3.79 | 1.000 | 45.7 | 18.56 | 1.77 |
 
-**Status of the F2 acceptance criterion** ("tabular agents outperform the
-baselines on composite reward"): **not met yet**. The tabular agents learn a
-cheaper cooling policy (15.7-17.9 kWh against 18.1 for the baselines) but pay
-for it with throttling and a longer queue, and end 3-16 points behind on
-return. The learning curves in `results/f2_benchmark_learning_curves.png` show
-steady improvement from about -24 to about -18 within 400 episodes, i.e. the
-agents are still climbing; the remaining gap is sample efficiency (each of the
-972 discrete states is visited ~150 times at 400 episodes), not a defect in
-the update rules. Next steps: more episodes per seed, a learned/coarser
-temperature feature, and a discussion with F1 about the reward weights, where
-one kWh costs 1.0 while a throttled GPU-step costs 0.05.
+Reproduce with:
+
+```bash
+python -m src.eval.benchmark_runner --config configs/f2_benchmark.yaml --seeds 0 1 2 --episodes 400
+```
+
+**Status of the F2 acceptance criterion** ("tabular agents outperform
+`greedy_best_fit` and `coolest_rack` on composite reward"): **met by Q-Learning,
+not by the other agents.** Q-Learning wins two of the three seeds and finishes
+0.47 ahead of `coolest_rack` on the three-seed mean, by learning to cool only as
+much as the load needs (16.2 kWh against 18.1) and paying for it with 27
+throttled GPU-steps. SARSA, Expected SARSA and both ensembles are still behind:
+the on-policy methods keep exploring with the policy they evaluate, so they
+settle on a more conservative cooling policy, and the ensembles inherit SARSA's
+weakness because it is one of their three members.
+
+What made the difference, and what did not (measured on a separate validation
+seed set, 20000-20002, never on the seeds above):
+
+| Change | Effect |
+| :--- | :--- |
+| `queue_potential=0.2` (potential-based shaping on the queue length) | the decisive change: -19.7 -> -17.6, and what lets Q-Learning beat the baselines |
+| `queue_potential=0.5` | too strong: -14.1 against -12.5 |
+| `gamma=0.95` instead of 0.9 | worse: -14.3 against -12.5 |
+| `alpha=0.4` / `epsilon_decay=0.99` | worse than `alpha=0.2` / `decay=0.995` |
+| dropping the cooling index from the state (`StateSpec(include_cooling=False)`) | worse: -18.7 against -17.6 |
+| one coarse temperature edge (`temp_bin_edges=(70.0,)`) | worse: -19.3 against -17.6 |
+| 1200 episodes instead of 400 | much worse, -22.7: longer training drives the agent deeper into "keep the queue, save cooling" |
+
+The shaping term is potential-based, `F(s, s') = gamma * phi(s') - phi(s)` with
+`phi(s) = -c * queue(s)`, so it does not change which policy is optimal (Ng,
+Harada and Russell, 1999); it only makes the cost of leaving a job queued felt in
+the same step. It is needed because of a property of the environment worth
+knowing: **a queued job costs 0.01 per step while one kWh of cooling costs 1.0**,
+so to a learner that has not yet seen a whole episode, starving the queue looks
+a hundred times cheaper than it is. That is a reward-weight question for F1, not
+an agent bug, and it is why the unshaped agents drift towards "defer and
+under-cool".

@@ -24,12 +24,12 @@ class ExpectedSarsaAgent(TabularAgent):
         if state is None:                      # nothing to learn from
             return {}
         if terminated:
-            target = float(reward)
+            target = self._shaped_reward(reward, info)
         else:
             next_state, mask = self._next_state(next_obs, info)
             q_next = self.q_values(next_state)
             probs = epsilon_greedy_probs(q_next, mask, self.epsilon)
-            target = float(reward) + self.hp.gamma * float(np.dot(probs, q_next))
+            target = self._shaped_reward(reward, info) + self.hp.gamma * float(np.dot(probs, q_next))
         metrics = self._apply_td(state, flat, target)
         metrics["target"] = target
         self._maybe_end_episode(terminated, truncated)

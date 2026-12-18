@@ -38,13 +38,13 @@ class SarsaAgent(TabularAgent):
         if state is None:                      # nothing to learn from
             return {}
         if terminated:
-            target = float(reward)
+            target = self._shaped_reward(reward, info)
             self._pending = None
         else:
             next_state, mask = self._next_state(next_obs, info)
             next_flat = self._choose_flat(next_state, next_obs, info, explore=True)
             self._pending = (next_state, next_flat)
-            target = float(reward) + self.hp.gamma * float(self.q_values(next_state)[next_flat])
+            target = self._shaped_reward(reward, info) + self.hp.gamma * float(self.q_values(next_state)[next_flat])
         metrics = self._apply_td(state, flat, target)
         metrics["target"] = target
         self._maybe_end_episode(terminated, truncated)

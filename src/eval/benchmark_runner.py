@@ -27,9 +27,8 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import math
 from pathlib import Path
-from typing import Callable, Iterable, Mapping, Optional, Sequence
+from typing import Iterable, Mapping, Optional, Sequence
 
 import numpy as np
 
@@ -48,12 +47,16 @@ METRIC_KEYS = [
     "final_queue", "sla_job_completion", "sla_thermal",
 ]
 
+#: Shared learning settings for the benchmark. Tuned on a separate validation
+#: seed set (20000+), never on the reported evaluation seeds: alpha 0.4, gamma
+#: 0.95, decay 0.99 and queue_potential 0.5 each made the learned policy worse.
 HYPERPARAMS = {
     "alpha": 0.2,
-    "gamma": 0.95,
+    "gamma": 0.9,
     "epsilon": 1.0,
     "epsilon_min": 0.05,
-    "epsilon_decay": 0.99,
+    "epsilon_decay": 0.995,
+    "queue_potential": 0.2,
 }
 
 

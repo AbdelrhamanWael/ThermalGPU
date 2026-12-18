@@ -1,21 +1,8 @@
-from . import metrics_plotter
-from .benchmark_runner import (
-    build_agents,
-    evaluate,
-    format_table,
-    rollout,
-    run_benchmark,
-    train,
-    train_all,
-)
+"""Feature 2 evaluation: the multi-seed benchmark runner and the plotters.
 
-__all__ = [
-    "build_agents",
-    "evaluate",
-    "format_table",
-    "metrics_plotter",
-    "rollout",
-    "run_benchmark",
-    "train",
-    "train_all",
-]
+Import the submodules directly (``from src.eval import benchmark_runner``)
+rather than through this file, so that ``python -m src.eval.benchmark_runner``
+does not warn about importing the module twice.
+"""
+
+__all__ = ["benchmark_runner", "metrics_plotter"]

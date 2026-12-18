@@ -86,7 +86,8 @@ class HeuristicAgent(BaseAgent):
         """Placement target for the head-of-queue job."""
         raise NotImplementedError
 
-    def select_action(self, obs=None, info: Optional[Mapping] = None, explore: bool = True):
+    def select_action(self, obs=None, info: Optional[Mapping] = None,
+                      explore: bool = True) -> np.ndarray:
         target = self.target(info)
         return np.array([target] + self.cooling_indices(info), dtype=np.int64)
 

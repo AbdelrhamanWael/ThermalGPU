@@ -69,10 +69,10 @@ class EnsembleAgent(BaseAgent):
         return [int(agent.greedy_flat(obs, info)) for agent in self.agents]
 
     # ------------------------------------------------------------ contract
-    def select_action(self, obs, info: Optional[Mapping] = None, explore: bool = False):
-        flat = masked_argmax(self.combined_values(self.state_index(obs, info),
-                                                 self.action_mask(obs, info)),
-                             self.action_mask(obs, info))
+    def select_action(self, obs, info: Optional[Mapping] = None,
+                      explore: bool = False) -> np.ndarray:
+        mask = self.action_mask(obs, info)
+        flat = masked_argmax(self.combined_values(self.state_index(obs, info), mask), mask)
         return self.flat_action(flat)
 
     def combined_values(self, state: int, mask: np.ndarray) -> np.ndarray:

@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from src.agents.tabular.base import StateSpec
 from src.agents import (
     CoolestRack,
     GreedyBestFit,
@@ -320,3 +321,78 @@ def test_metrics_plotter_writes_pngs(tmp_path):
     assert len(written) == 4
     for path in written:
         assert path.exists() and path.stat().st_size > 0
+
+# ------------------------------------------------------------- state spec
+def test_state_spec_reproduces_the_env_discretization():
+    env = small_env(per_rack_cooling=True)
+    obs, info = env.reset(seed=0)
+    spec = StateSpec.from_env(env)
+    assert int(np.prod(spec.sizes(env.cfg.n_racks))) == env.n_discrete_states
+    for _ in range(5):
+        assert spec.index(info) == env.discrete_state_index()
+        obs, _, term, trunc, info = env.step(env.action_space.sample())
+        if term or trunc:
+            obs, info = env.reset(seed=1)
+
+
+def test_state_spec_without_cooling_shrinks_the_space():
+    env = small_env()
+    env.reset(seed=0)
+    full = StateSpec.from_env(env)
+    lean = StateSpec.from_env(env, include_cooling=False)
+    assert lean.sizes(env.cfg.n_racks) == full.sizes(env.cfg.n_racks)[:-1]
+    assert (np.prod(lean.sizes(env.cfg.n_racks))
+            == env.n_discrete_states // len(env.cfg.cooling_levels))
+
+
+def test_agent_built_from_a_state_spec_uses_it():
+    env = small_env()
+    obs, info = env.reset(seed=0)
+    lean = StateSpec.from_env(env, include_cooling=False)
+    agent = QLearningAgent.from_env(env, state_spec=lean, epsilon=1.0)
+    assert agent.n_states == int(np.prod(lean.sizes(env.cfg.n_racks)))
+    assert agent.state_index(obs, info) == lean.index(info)
+    agent.select_action(obs, info, explore=True)
+    with pytest.raises(ValueError):
+        agent.state_index(obs, None)
+
+
+def test_state_spec_rejects_unsorted_bins():
+    with pytest.raises(ValueError):
+        StateSpec(temp_bin_edges=(80.0, 60.0))
+
+
+# --------------------------------------------------------- queue shaping
+def test_queue_potential_off_means_plain_reward():
+    agent = toy_agent(queue_potential=0.0)
+    agent._row(0)[:] = [0.0, 0.0]
+    agent.select_action(None, {"discrete_state": (0,), "queue_len": 5}, explore=False)
+    agent.update(None, agent.flat_action(0), 1.0, None, True, False, {"queue_len": 7})
+    assert agent.q_values(0)[0] == pytest.approx(0.5 * 1.0)
+
+
+def test_queue_potential_shapes_only_through_the_queue():
+    agent = toy_agent(queue_potential=0.2)
+    agent._row(0)[:] = [0.0, 0.0]
+    agent._row(1)[:] = [1.0, 0.0]
+    agent.select_action(None, {"discrete_state": (0,), "queue_len": 2}, explore=False)
+    metrics = agent.update(None, agent.flat_action(0), 0.0, None, False, False,
+                           {"discrete_state": (1,), "queue_len": 3})
+    shaped = 0.2 * (2 - 0.9 * 3)
+    assert metrics["target"] == pytest.approx(shaped + 0.9 * 1.0)
+    agent.select_action(None, {"discrete_state": (0,), "queue_len": 4}, explore=False)
+    flat = agent.update(None, agent.flat_action(0), 0.0, None, False, False,
+                        {"discrete_state": (1,), "queue_len": 4})
+    # a queue that neither grows nor shrinks keeps only the telescoping term
+    assert flat["target"] == pytest.approx(0.2 * (4 - 0.9 * 4) + 0.9 * 1.0)
+
+
+# ---------------------------------------------------- checkpoint mismatch
+def test_checkpoint_from_a_different_action_space_is_rejected(tmp_path):
+    agent = toy_agent()
+    agent._row(0)[:] = [1.0, 2.0]
+    path = tmp_path / "agent.pkl"
+    agent.save(path)
+    other = QLearningAgent(n_states=4, n_actions=6, action_nvec=(3, 2), state_sizes=(4,))
+    with pytest.raises(ValueError, match="action space"):
+        other.load(path)

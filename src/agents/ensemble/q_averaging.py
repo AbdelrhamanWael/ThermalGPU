@@ -63,7 +63,8 @@ class QAverageEnsemble(EnsembleAgent):
             return total
         return total / weight_sum
 
-    def select_action(self, obs, info: Optional[Mapping] = None, explore: bool = False):
+    def select_action(self, obs, info: Optional[Mapping] = None,
+                      explore: bool = False) -> np.ndarray:
         mask = self.action_mask(obs, info)
         values = self.combined_values(self.state_index(obs, info), mask)
         return self.flat_action(masked_argmax(values, mask))

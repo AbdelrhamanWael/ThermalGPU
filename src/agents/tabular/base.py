@@ -1,9 +1,10 @@
 """Shared machinery for the F2 tabular agents (Q-Learning, SARSA, Expected SARSA).
 
 State
-    ``info["discrete_state"]`` from the F1 env, flattened with
-    ``env.discrete_state_sizes``. ``TabularAgent.from_env(env)`` wires the
-    sizes, the flat action space and the env reference up in one call.
+    By default ``info["discrete_state"]`` from the F1 env, flattened with
+    ``env.discrete_state_sizes``. Pass a :class:`StateSpec` instead to use the
+    agent's own bins -- for example to drop the previous cooling level, which
+    the env keeps in the state by default.
 Action
     A flat index over ``env.action_space.nvec``; ``select_action`` returns the
     ``MultiDiscrete`` action the environment expects.
@@ -45,6 +46,7 @@ class TabularHyperparams:
     epsilon_min: float = 0.05   # floor
     epsilon_decay: float = 0.995  # multiplied in at the end of every episode
     initial_value: float = 0.0  # optimistic initialisation, if > 0
+    queue_potential: float = 0.0  # potential-based shaping on the queue length
 
     def __post_init__(self) -> None:
         if not 0.0 < self.alpha <= 1.0:
@@ -57,7 +59,81 @@ class TabularHyperparams:
             raise ValueError("epsilon must be in [0, 1]")
         if not 0.0 < self.epsilon_decay <= 1.0:
             raise ValueError("epsilon_decay must be in (0, 1]")
+        if self.queue_potential < 0.0:
+            raise ValueError("queue_potential must be >= 0")
 
+@dataclass(frozen=True)
+class StateSpec:
+    """Discretisation the tabular agents use instead of ``env.discrete_state()``.
+
+    Same shape as the F1 discretizer -- per rack a max-temperature bin and a
+    load bin, then the queue bin and, optionally, the current cooling index --
+    but with bins of your choosing and the cooling index optional. Dropping the
+    cooling index removes the agent's own previous action from the state, which
+    shrinks the table by a factor of ``len(cooling_levels)`` and gives every
+    remaining state that many more visits.
+
+    ``StateSpec.from_env(env)`` copies the environment's bins, so ``index()``
+    then returns exactly ``env.discrete_state_index()``.
+    """
+
+    temp_bin_edges: tuple = (60.0, 75.0, 83.0)
+    load_bin_edges: tuple = (1e-9, 0.5, 1.0 - 1e-9)
+    queue_bin_edges: tuple = (1, 3, 6)
+    include_cooling: bool = True
+    n_cooling: int = 4
+    n_cooling_dims: int = 1
+
+    def __post_init__(self) -> None:
+        for name in ("temp_bin_edges", "load_bin_edges", "queue_bin_edges"):
+            if list(getattr(self, name)) != sorted(getattr(self, name)):
+                raise ValueError(f"{name} must be sorted")
+        if self.n_cooling < 1 or self.n_cooling_dims < 1:
+            raise ValueError("n_cooling and n_cooling_dims must be >= 1")
+
+    @classmethod
+    def from_env(cls, env, *, include_cooling: bool = True, **bins) -> "StateSpec":
+        """Copy the env's bins, optionally overriding them through ``bins``."""
+        cfg = env.cfg
+        unknown = set(bins) - {"temp_bin_edges", "load_bin_edges", "queue_bin_edges"}
+        if unknown:
+            raise ValueError(f"unknown bin override(s): {sorted(unknown)}")
+        return cls(
+            temp_bin_edges=tuple(bins.get("temp_bin_edges", cfg.temp_bin_edges)),
+            load_bin_edges=tuple(bins.get("load_bin_edges", cfg.load_bin_edges)),
+            queue_bin_edges=tuple(bins.get("queue_bin_edges", cfg.queue_bin_edges)),
+            include_cooling=include_cooling,
+            n_cooling=len(cfg.cooling_levels),
+            n_cooling_dims=cfg.n_racks if cfg.per_rack_cooling else 1,
+        )
+
+    def sizes(self, n_racks: int) -> tuple:
+        """Per-dimension state sizes for ``n_racks`` racks."""
+        sizes = ((len(self.temp_bin_edges) + 1, len(self.load_bin_edges) + 1) * n_racks
+                 + (len(self.queue_bin_edges) + 1,))
+        if self.include_cooling:
+            sizes += (self.n_cooling,) * self.n_cooling_dims
+        return sizes
+
+    def index(self, info) -> int:
+        """Flat state index for one F1 ``info`` dictionary."""
+        racks = info.get("racks") or []
+        if not racks:
+            raise ValueError("StateSpec.index needs info['racks'] from the F1 env")
+        parts = []
+        for rack in racks:
+            temps = rack.get("temps") or []
+            max_temp = max(temps) if temps else 0.0
+            load = 1.0 - float(rack.get("free_gpus", 0)) / max(1, len(temps))
+            parts.append(int(np.searchsorted(self.temp_bin_edges, max_temp, side="right")))
+            parts.append(int(np.searchsorted(self.load_bin_edges, load, side="right")))
+        queue = int(info.get("queue_len", info.get("queue_length", 0)))
+        parts.append(int(np.searchsorted(self.queue_bin_edges, queue, side="right")))
+        if self.include_cooling:
+            discrete = tuple(info.get("discrete_state") or ())
+            cooling = discrete[-self.n_cooling_dims:] if discrete else (0,) * self.n_cooling_dims
+            parts.extend(int(c) for c in cooling)
+        return int(np.ravel_multi_index(tuple(parts), self.sizes(len(racks))))
 
 class TabularAgent(BaseAgent):
     """Tabular TD agent on the F1 discrete state / flat action space."""
@@ -67,7 +143,7 @@ class TabularAgent(BaseAgent):
 
     def __init__(
         self,
-        n_states: int,
+        n_states: Optional[int],
         n_actions: int,
         *,
         action_nvec: Optional[Sequence[int]] = None,
@@ -78,13 +154,22 @@ class TabularAgent(BaseAgent):
         epsilon_min: float = 0.05,
         epsilon_decay: float = 0.995,
         initial_value: float = 0.0,
+        queue_potential: float = 0.0,
         seed: int = 0,
         sparse: bool = True,
         auto_decay: bool = True,
+        state_spec: Optional[StateSpec] = None,
         env=None,
     ) -> None:
-        if n_states < 1 or n_actions < 1:
-            raise ValueError("n_states and n_actions must be >= 1")
+        if n_actions < 1:
+            raise ValueError("n_actions must be >= 1")
+        if state_spec is None and not n_states:
+            raise ValueError("pass n_states or a state_spec")
+        self.state_spec = state_spec
+        if state_spec is not None:
+            n_states = int(np.prod(state_spec.sizes(env.cfg.n_racks if env is not None else 1)))
+        if int(n_states) < 1:
+            raise ValueError("n_states must be >= 1")
         self.n_states = int(n_states)
         self.n_actions = int(n_actions)
         self.action_nvec = tuple(int(n) for n in action_nvec) if action_nvec else (self.n_actions,)
@@ -94,7 +179,8 @@ class TabularAgent(BaseAgent):
         self.state_sizes = tuple(int(s) for s in state_sizes) if state_sizes else None
         self.hp = TabularHyperparams(
             alpha=alpha, gamma=gamma, epsilon=epsilon, epsilon_min=epsilon_min,
-            epsilon_decay=epsilon_decay, initial_value=initial_value)
+            epsilon_decay=epsilon_decay, initial_value=initial_value,
+            queue_potential=queue_potential)
         self.epsilon = float(epsilon)
         self.seed = int(seed)
         self.rng = np.random.default_rng(self.seed)
@@ -105,6 +191,7 @@ class TabularAgent(BaseAgent):
         self.updates = 0
         self._last_state: Optional[int] = None
         self._last_flat: Optional[int] = None
+        self._last_queue = 0
         self._table: dict[int, np.ndarray] | np.ndarray = (
             {} if self.sparse else np.full((self.n_states, self.n_actions),
                                            float(initial_value), dtype=float)
@@ -112,8 +199,17 @@ class TabularAgent(BaseAgent):
 
     # ------------------------------------------------------------- factories
     @classmethod
-    def from_env(cls, env, **kwargs) -> "TabularAgent":
+    def from_env(cls, env, *, state_spec: Optional[StateSpec] = None, **kwargs) -> "TabularAgent":
         """Build the agent for ``env`` and bind the env (for action masking)."""
+        if state_spec is not None:
+            return cls(
+                None,
+                env.n_flat_actions,
+                action_nvec=tuple(int(n) for n in env.action_space.nvec),
+                state_spec=state_spec,
+                env=env,
+                **kwargs,
+            )
         return cls(
             env.n_discrete_states,
             env.n_flat_actions,
@@ -136,6 +232,10 @@ class TabularAgent(BaseAgent):
             raise ValueError(
                 "tabular agents need info['discrete_state'] from the F1 env "
                 "(pass the info dict returned by reset()/step())")
+        if self.state_spec is not None:
+            if info is None:
+                raise ValueError("a StateSpec needs the info dict from reset()/step()")
+            return self.state_spec.index(info)
         if self.state_sizes is None:
             if np.isscalar(discrete):
                 return int(discrete)
@@ -198,11 +298,32 @@ class TabularAgent(BaseAgent):
         return masked_argmax(self.q_values(self.state_index(obs, info)),
                              self.action_mask(obs, info))
 
-    def select_action(self, obs, info: Optional[Mapping] = None, explore: bool = True):
+    def select_action(self, obs, info: Optional[Mapping] = None,
+                      explore: bool = True) -> np.ndarray:
         state = self.state_index(obs, info)
         flat = self._choose_flat(state, obs, info, explore)
         self._last_state, self._last_flat = state, flat
+        self._last_queue = self._queue_len(info)
         return self.flat_action(flat)
+
+    @staticmethod
+    def _queue_len(info: Optional[Mapping]) -> int:
+        info = info or {}
+        return int(info.get("queue_len", info.get("queue_length", 0)))
+
+    def _shaped_reward(self, reward: float, info: Optional[Mapping]) -> float:
+        """Reward plus potential-based shaping on the queue length.
+
+        ``F(s, s') = gamma * phi(s') - phi(s)`` with ``phi(s) = -c * queue(s)``
+        leaves the optimal policy unchanged (Ng et al., 1999) but makes the
+        cost of leaving a job queued felt in the same step, instead of only
+        through the environment's small per-job waiting penalty.
+        """
+        c = self.hp.queue_potential
+        if c <= 0.0:
+            return float(reward)
+        now = getattr(self, "_last_queue", 0)
+        return float(reward) + c * (now - self.hp.gamma * self._queue_len(info))
 
     # -------------------------------------------------------------- learning
     def update(self, obs, action, reward, next_obs, terminated, truncated, info=None) -> dict:
@@ -224,7 +345,8 @@ class TabularAgent(BaseAgent):
 
     def _bootstrap_value(self, next_state: int, mask: np.ndarray) -> float:
         """``max_a' Q(s', a')`` over valid actions."""
-        return float(self.q_values(next_state)[masked_argmax(self.q_values(next_state), mask)])
+        q_next = self.q_values(next_state)
+        return float(q_next[masked_argmax(q_next, mask)])
 
     def _apply_td(self, state: int, flat: int, target: float) -> dict:
         row = self._row(state)
@@ -303,6 +425,12 @@ class TabularAgent(BaseAgent):
             return
         with open(path, "rb") as fh:
             payload = pickle.load(fh)
+        stored_nvec = tuple(int(n) for n in payload["action_nvec"])
+        expected_nvec = getattr(self, "action_nvec", None)
+        if expected_nvec is not None and tuple(expected_nvec) != stored_nvec:
+            raise ValueError(
+                "checkpoint action space " + str(stored_nvec) + " does not fit this agent's "
+                + str(tuple(expected_nvec)))
         self.name = payload.get("name", self.name)
         self.algorithm = payload.get("agent", self.algorithm)
         self.n_states = int(payload["n_states"])
@@ -320,8 +448,10 @@ class TabularAgent(BaseAgent):
         self._table = dict(table) if self.sparse else np.asarray(table, dtype=float)
         self.rng = np.random.default_rng(self.seed)
         self.env = getattr(self, "env", None)
+        self.state_spec = getattr(self, "state_spec", None)
         self.auto_decay = getattr(self, "auto_decay", True)
         self._last_state = self._last_flat = None
+        self._last_queue = 0
 
     # -------------------------------------------------------------- metadata
     def get_metadata(self) -> dict:
