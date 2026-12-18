@@ -54,3 +54,8 @@ results/*
 .DS_Store
 Thumbs.db
 .env
+
+# F1 preprocessing artifacts
+data/cache/
+runs/
+.mypy_cache/
