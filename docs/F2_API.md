@@ -135,6 +135,16 @@ Reproduce with:
 python -m src.eval.benchmark_runner --config configs/f2_benchmark.yaml --seeds 0 1 2 3 4 5 --episodes 400
 ```
 
+### Plots
+
+![Learning curves per agent, mean over six seeds with confidence bands](assets/f2_benchmark_learning_curves.png)
+
+![Composite return per agent over six seeds](assets/f2_benchmark_return.png)
+
+![Energy per agent over six seeds](assets/f2_benchmark_energy.png)
+
+![Energy against thermal-SLA violations](assets/f2_benchmark_energy_vs_violations.png)
+
 **Status of the F2 acceptance criterion** ("tabular agents outperform
 `greedy_best_fit` and `coolest_rack` on composite reward"): **met by all five
 learned agents over six seeds**, by learning to cool only as much as the load
@@ -142,18 +152,22 @@ needs (16.6-17.2 kWh against 18.7) instead of following a fixed temperature
 rule. The margins are small, and the honest ranking is: the Q-averaging ensemble
 and Q-Learning are clearly ahead (+0.6 to +0.7); SARSA and majority voting are
 ahead by 0.2-0.4; Expected SARSA is level with the baselines (+0.06, inside the
-seed noise). Two of the six seeds still favour the baselines for some agents, so
-read this as "level to slightly ahead", not as a large win.
+seed noise, so treat it as matching them rather than beating them). Two of the
+six seeds still favour the baselines for some agents, so read this as "level to
+slightly ahead", not as a large win.
 
 Use more than three seeds when comparing: the same agents that look 3.8 points
 behind `coolest_rack` on seeds 0-2 are ahead of it on seeds 0-5, because the
 synthetic episodes vary a lot between seeds.
 
-## Tuning log (20 attempts)
+## Tuning log (40 attempts)
 
 Every attempt was scored on validation seeds 20000-20005, which are not the
-seeds in the table above. "Better" is relative to `coolest_rack` on the same
-validation seeds (-15.76).
+seeds in the table above. Each attempt trains on two training seeds and
+evaluates on those six validation seeds; the score is the mean return. "Better"
+is relative to `coolest_rack` on the same validation seeds (-15.76). The search
+stopped after 20 consecutive attempts without an improvement over the best
+(-15.20, the configuration shipped here).
 
 | Attempt | Change | Validation result |
 | :--- | :--- | :--- |
@@ -171,20 +185,54 @@ validation seeds (-15.76).
 | 12 | Expected SARSA reference (n=1) | -15.59, +0.17 |
 | 13 | Expected SARSA 3-step returns | much worse, -18.25 |
 | 14 | Expected SARSA `epsilon_min=0.01` | identical, -15.59 (epsilon never reaches the floor in 400 episodes) |
-| 15 | Q-Learning reference (n=1) | -15.20, +0.56 |
+| 15 | Q-Learning reference (n=1) | **-15.20, +0.56 (best so far)** |
 | 16 | Q-Learning 3-step returns | worse, -16.16 |
 | 17 | Majority vote, uniform weights | -15.21 / -15.13 across two training seeds (+0.55 / +0.63) |
 | 18 | Q-averaging, uniform weights | -15.02 / -15.29 (+0.74 / +0.47) |
-| 19 | Q-averaging, weights from each member's own training returns | -15.18 / -14.97: no consistent gain over uniform, so the benchmark keeps uniform weights |
+| 19 | Q-averaging, weights from each member's own training returns | -15.18 / -14.97: no consistent gain over uniform, so uniform stays the default |
 | 20 | Majority vote with the weakest member dropped | -16.39 / -15.40: no consistent gain. Dropping a member is not what makes the ensembles work, and it would not be a fair way to report a win |
+| 21 | Q-Learning `alpha=0.3` | worse, -16.71 |
+| 22 | Q-Learning `gamma=0.95` | worse, -16.85 |
+| 23 | Q-Learning `queue_potential=0.1` | worse, -16.29 |
+| 24 | Q-Learning `queue_potential=0.3` | worse, -15.70 |
+| 25 | Q-Learning `alpha=0.15` | worse, -15.78 |
+| 26 | Q-Learning `epsilon_decay=0.99` | worse, -16.71 |
+| 27 | Q-Learning `gamma=0.85` | worse, -15.91 |
+| 28 | Q-Learning 600 episodes | worse, -15.86 |
+| 29 | Q-Learning `epsilon_min=0.02` | tie, -15.20: the exploration floor is not what limits it |
+| 30 | Q-Learning optimistic initial value 0.5 | worse, -16.47 |
+| 31 | SARSA `alpha=0.3` | worse, -16.24 |
+| 32 | SARSA `queue_potential=0.3` | worse, -16.11 |
+| 33 | Expected SARSA `alpha=0.3` | worse, -16.63 |
+| 34 | Expected SARSA `queue_potential=0.3` | worse, -16.43 |
+| 35 | Expected SARSA `gamma=0.95` | worse, -17.82 |
+| 36 | Q-Learning without the cooling index in the state | worse, -17.98 |
+| 37 | Q-Learning with one coarse temperature edge | worse, -17.43 |
+| 38 | Q-Learning `alpha=0.25` / `gamma=0.92` | worse, -16.05 |
+| 39 | Q-Learning 500 episodes / `epsilon_decay=0.997` | worse, -17.15 |
+| 40 | Q-Learning 2-step returns | worse, -16.97 |
+
+Every attempt moves the same policy family (learning rate, discount, exploration,
+state bins, n-step, shaping), and the last 20 moved nothing. The two levers that
+would change it are outside F2 and are written up below.
 
 The shaping term is potential-based, `F(s, s') = gamma * phi(s') - phi(s)` with
 `phi(s) = -c * queue(s)`, so it does not change which policy is optimal (Ng,
 Harada and Russell, 1999); it only makes the cost of leaving a job queued felt
 in the same step.
 
-**A note for F1 rather than F2:** a queued job costs 0.01 per step in the reward
+## Notes for the other features
+
+**For F1 (reward definition):** a queued job costs 0.01 per step in the reward
 while one kWh of cooling costs 1.0. To a learner that has not yet seen a whole
 episode, starving the queue looks a hundred times cheaper than it is, and that
-is exactly the local optimum the unshaped agents drift into. Worth a look at
-the reward weights.
+is exactly the local optimum the unshaped agents drift into. Either weight the
+queue cost by the jobs' SLA budget or make it proportional to the energy term.
+
+**For F4/F5 (state representation):** `env.discrete_state()` gives temperature
+bins, queue length and the cooling index, but not the head job's duration or the
+rack utilisation, which are in the observation. Those are the features that
+separate "place now" from "wait", and adding them to a discrete state is what
+would let a tabular agent improve past a few tenths of a point. Coarser bins and
+dropping the cooling index were both measured here and both hurt, so the gain
+has to come from new information rather than from a smaller table.
