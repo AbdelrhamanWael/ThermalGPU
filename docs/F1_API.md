@@ -83,6 +83,26 @@ bin (`<60, <75, <83, ≥83 °C`) and load bin (`empty, ≤50%, <100%, full`),
 followed by a queue bin (`0, 1–2, 3–5, 6+`) and the current cooling index or
 indices. The bin edges are set in `EnvConfig`.
 
+`StateDiscretizer` (`src/env/state_discretizer.py`) is the tabular wrapper
+for F2/F4/F5. It only calls the env methods above, so it always agrees with
+them:
+
+```python
+from src.env import StateDiscretizer
+
+disc = StateDiscretizer(env)
+q = defaultdict(lambda: np.zeros(env.n_flat_actions))   # from collections
+s = disc.index()        # == env.discrete_state_index(), in [0, disc.n_states)
+code = disc.encode()    # == env.discrete_state()
+```
+
+`disc.sizes` is `env.discrete_state_sizes`, and the module-level
+`discretize(env)` returns the index. The default config has 1,048,576
+states (16 temp/load combinations per rack for 4 racks, × 4 queue bins × 4
+cooling levels), most of them never visited, so keep the Q-table in a dict
+as above, or use a coarser `EnvConfig` (fewer racks or bins) for a dense
+array.
+
 ### Reward
 
 ```
@@ -282,6 +302,7 @@ src/data/
 src/env/
   physics_model.py          GPU / Rack / DataCenter RC physics (Task 1.1)
   thermal_env.py            ThermalGPUEnv (Gymnasium)          (Task 1.2)
+  state_discretizer.py      StateDiscretizer for tabular RL
   workload.py               Job, SyntheticWorkload, TraceWorkload
   adaptive_controller.py    mid-episode events (Bonus 4)       (Task 1.6)
 src/config.py               YAML config, seeding, StepLogger
