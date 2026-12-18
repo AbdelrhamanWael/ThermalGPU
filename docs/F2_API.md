@@ -137,13 +137,13 @@ python -m src.eval.benchmark_runner --config configs/f2_benchmark.yaml --seeds 0
 
 ### Plots
 
-![Learning curves per agent, mean over six seeds with confidence bands](assets/f2_benchmark_learning_curves.png)
+![Learning curves per agent, mean over six seeds with confidence bands](f2_benchmark_learning_curves.png)
 
-![Composite return per agent over six seeds](assets/f2_benchmark_return.png)
+![Composite return per agent over six seeds](f2_benchmark_return.png)
 
-![Energy per agent over six seeds](assets/f2_benchmark_energy.png)
+![Energy per agent over six seeds](f2_benchmark_energy.png)
 
-![Energy against thermal-SLA violations](assets/f2_benchmark_energy_vs_violations.png)
+![Energy against thermal-SLA violations](f2_benchmark_energy_vs_violations.png)
 
 **Status of the F2 acceptance criterion** ("tabular agents outperform
 `greedy_best_fit` and `coolest_rack` on composite reward"): **met by all five
