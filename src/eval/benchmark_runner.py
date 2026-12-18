@@ -112,6 +112,9 @@ def train(env, agent, episodes: int, *, seed: int = 0) -> list:
     for episode in range(int(episodes)):
         result = rollout(env, agent, seed=seed + episode, learn=True)
         returns.append(result["return"])
+        history = getattr(agent, "train_returns", None)
+        if history is not None:
+            history.append(result["return"])
     return returns
 
 

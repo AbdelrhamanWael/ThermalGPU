@@ -16,6 +16,11 @@ Table
     4 rack x 8 GPU env has ~1M discrete states, so a dense table would be
     168 MB. ``sparse=False`` keeps a dense array, which is convenient for small
     environments and for ``.npy`` checkpoints.
+Returns
+    ``n_step``-step TD returns (one step by default): transitions are buffered
+    and updated when ``n_step`` of them are available, so a completion bonus is
+    credited to the placement that caused it. Each agent only overrides
+    ``_bootstrap`` (max, on-policy sample or epsilon-greedy expectation).
 Checkpoints
     ``.pkl`` stores the whole table (any size); ``.npy`` stores a dense array
     and is therefore limited to small state spaces.
@@ -24,6 +29,7 @@ Checkpoints
 from __future__ import annotations
 
 import pickle
+from collections import deque
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
@@ -155,6 +161,7 @@ class TabularAgent(BaseAgent):
         epsilon_decay: float = 0.995,
         initial_value: float = 0.0,
         queue_potential: float = 0.0,
+        n_step: int = 1,
         seed: int = 0,
         sparse: bool = True,
         auto_decay: bool = True,
@@ -181,6 +188,9 @@ class TabularAgent(BaseAgent):
             alpha=alpha, gamma=gamma, epsilon=epsilon, epsilon_min=epsilon_min,
             epsilon_decay=epsilon_decay, initial_value=initial_value,
             queue_potential=queue_potential)
+        if not 1 <= int(n_step) <= 20:
+            raise ValueError("n_step must be in [1, 20]")
+        self.n_step = int(n_step)
         self.epsilon = float(epsilon)
         self.seed = int(seed)
         self.rng = np.random.default_rng(self.seed)
@@ -189,9 +199,11 @@ class TabularAgent(BaseAgent):
         self.env = env
         self.episodes = 0
         self.updates = 0
+        self.train_returns: list = []
         self._last_state: Optional[int] = None
         self._last_flat: Optional[int] = None
         self._last_queue = 0
+        self._buffer: deque = deque(maxlen=self.n_step)
         self._table: dict[int, np.ndarray] | np.ndarray = (
             {} if self.sparse else np.full((self.n_states, self.n_actions),
                                            float(initial_value), dtype=float)
@@ -327,7 +339,35 @@ class TabularAgent(BaseAgent):
 
     # -------------------------------------------------------------- learning
     def update(self, obs, action, reward, next_obs, terminated, truncated, info=None) -> dict:
-        raise NotImplementedError
+        """Learn from one transition, using an ``n_step``-step return.
+
+        Transitions are buffered and updated when ``n_step`` of them are
+        available (or the episode ends), so the completion bonus and the queue
+        cost are credited to the decisions that caused them instead of waiting
+        for the value function to propagate them back one step at a time.
+        """
+        state, flat = self._transition(action)
+        if state is None:
+            return {}
+        self._buffer.append((state, flat, self._shaped_reward(reward, info)))
+        metrics = {}
+        if terminated or len(self._buffer) >= self.n_step:
+            metrics = self._flush(terminal=terminated, next_obs=next_obs, info=info)
+        self._maybe_end_episode(terminated, truncated)
+        return metrics
+
+    def _flush(self, *, terminal: bool, next_obs, info) -> dict:
+        """Apply the n-step update for the oldest buffered transition."""
+        horizon = len(self._buffer)
+        target = sum((self.hp.gamma ** i) * step[2] for i, step in enumerate(self._buffer))
+        if not terminal:
+            next_state, mask = self._next_state(next_obs, info)
+            target += (self.hp.gamma ** horizon) * self._bootstrap(next_state, mask, next_obs, info)
+        state, flat, _ = self._buffer.popleft()
+        metrics = self._apply_td(state, flat, target)
+        metrics["target"] = target
+        metrics["n_step"] = horizon
+        return metrics
 
     def _transition(self, action):
         """``(state, flat_action)`` for ``update``; ``(None, None)`` if there is nothing to learn."""
@@ -343,9 +383,9 @@ class TabularAgent(BaseAgent):
         state = self.state_index(next_obs, info)
         return state, self.action_mask(next_obs, info)
 
-    def _bootstrap_value(self, next_state: int, mask: np.ndarray) -> float:
-        """``max_a' Q(s', a')`` over valid actions."""
-        q_next = self.q_values(next_state)
+    def _bootstrap(self, state: int, mask: np.ndarray, obs, info) -> float:
+        """Value of the state the n-step return bootstraps from (off-policy max)."""
+        q_next = self.q_values(state)
         return float(q_next[masked_argmax(q_next, mask)])
 
     def _apply_td(self, state: int, flat: int, target: float) -> dict:
@@ -364,6 +404,7 @@ class TabularAgent(BaseAgent):
         self.episodes += 1
         self.decay_epsilon()
         self._last_state = self._last_flat = None
+        self._buffer.clear()
 
     def decay_epsilon(self) -> float:
         self.epsilon = max(self.hp.epsilon_min, self.epsilon * self.hp.epsilon_decay)
@@ -381,6 +422,7 @@ class TabularAgent(BaseAgent):
             "state_sizes": list(self.state_sizes) if self.state_sizes else None,
             "hyperparameters": asdict(self.hp),
             "epsilon": self.epsilon,
+            "n_step": self.n_step,
             "seed": self.seed,
             "sparse": self.sparse,
             "episodes": self.episodes,
@@ -442,6 +484,8 @@ class TabularAgent(BaseAgent):
         self.epsilon = float(payload["epsilon"])
         self.seed = int(payload.get("seed", 0))
         self.sparse = bool(payload["sparse"])
+        self.n_step = int(payload.get("n_step", getattr(self, "n_step", 1)))
+        self._buffer = deque(maxlen=self.n_step)
         self.episodes = int(payload.get("episodes", 0))
         self.updates = int(payload.get("updates", 0))
         table = payload["table"]
@@ -462,6 +506,7 @@ class TabularAgent(BaseAgent):
             "n_states": self.n_states,
             "n_actions": self.n_actions,
             "epsilon": round(float(self.epsilon), 4),
+            "n_step": self.n_step,
             "episodes": self.episodes,
             "updates": self.updates,
             "states_visited": self.n_states if not self.sparse else len(self._table),  # type: ignore[arg-type]

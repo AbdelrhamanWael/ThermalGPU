@@ -396,3 +396,28 @@ def test_checkpoint_from_a_different_action_space_is_rejected(tmp_path):
     other = QLearningAgent(n_states=4, n_actions=6, action_nvec=(3, 2), state_sizes=(4,))
     with pytest.raises(ValueError, match="action space"):
         other.load(path)
+
+
+def test_n_step_returns_bootstrap_after_n_transitions():
+    agent = toy_agent(alpha=0.5, gamma=0.5, n_step=2)
+    agent._row(0)[:] = [0.0, 0.0]
+    agent._row(1)[:] = [0.0, 0.0]
+    agent._row(2)[:] = [4.0, 0.0]
+    agent.select_action(None, info_of(0), explore=False)
+    assert agent.update(None, agent.flat_action(0), 1.0, None, False, False,
+                        info_of(1)) == {}
+    agent.select_action(None, info_of(1), explore=False)
+    metrics = agent.update(None, agent.flat_action(0), 2.0, None, False, False, info_of(2))
+    assert metrics["n_step"] == 2
+    assert metrics["target"] == pytest.approx(1.0 + 0.5 * 2.0 + 0.25 * 4.0)
+    assert agent.q_values(0)[0] == pytest.approx(0.5 * metrics["target"])
+
+
+def test_n_step_buffer_is_flushed_at_the_episode_end():
+    agent = toy_agent(alpha=1.0, gamma=0.5, n_step=5)
+    agent._row(0)[:] = [0.0, 0.0]
+    agent.select_action(None, info_of(0), explore=False)
+    metrics = agent.update(None, agent.flat_action(0), 3.0, None, True, False, info_of(1))
+    assert metrics["n_step"] == 1
+    assert agent.q_values(0)[0] == pytest.approx(3.0)
+    assert len(agent._buffer) == 0

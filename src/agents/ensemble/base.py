@@ -23,6 +23,28 @@ from ..masking import flat_action_mask, masked_argmax
 from ...interfaces.agent_contract import BaseAgent, PathLike
 
 
+def performance_weights(agents, last: int = 50, temperature: float = 0.5) -> list:
+    """Weights for an ensemble from each member's *own training* returns.
+
+    ``last`` is how many trailing training episodes to average. A member with no
+    recorded training returns gets weight 0, so an untrained member cannot drag
+    the ensemble towards its empty Q-table. These weights come from the
+    members' training episodes only -- never from the evaluation seeds the
+    ensemble is scored on.
+    """
+    scores = []
+    for agent in agents:
+        history = list(getattr(agent, "train_returns", []) or [])[-last:]
+        scores.append(float(np.mean(history)) if history else float("-inf"))
+    finite = [s for s in scores if np.isfinite(s)]
+    if not finite:
+        return [1.0] * len(agents)
+    top = max(finite)
+    weights = [float(np.exp((s - top) / temperature)) if np.isfinite(s) else 0.0 for s in scores]
+    total = sum(weights)
+    return [w / total for w in weights] if total > 0 else [1.0] * len(agents)
+
+
 class EnsembleAgent(BaseAgent):
     """Base class: combine the actions of several trained members."""
 
