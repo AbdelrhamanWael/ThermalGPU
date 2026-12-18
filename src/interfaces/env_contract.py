@@ -67,6 +67,9 @@ class StateSnapshot(TypedDict):
     sla_violations: int                # GPUs that hit t_max during the last step
     conditions: dict[str, Any]         # ambient, cooling efficiency, events (copy)
     discrete_state: tuple[int, ...]    # env.discrete_state()
+    tariff_multiplier: float           # energy price of the last step billed (1.0 = off/after reset)
+    tariff_is_peak: bool               # the last step was billed at peak
+    next_tariff_multiplier: float      # energy price the next action will pay
 
 
 STATE_SNAPSHOT_KEYS: tuple[str, ...] = tuple(StateSnapshot.__annotations__)

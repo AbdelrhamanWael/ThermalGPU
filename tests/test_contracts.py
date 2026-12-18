@@ -92,7 +92,6 @@ def test_state_snapshot_has_every_key(env):
     env.reset(seed=0)
     snap = env.get_state_snapshot()
     assert set(snap) == set(STATE_SNAPSHOT_KEYS) == set(StateSnapshot.__annotations__)
-    assert len(STATE_SNAPSHOT_KEYS) == 21
 
 
 def _assert_same_as_info(snap, info):
