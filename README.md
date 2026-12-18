@@ -150,3 +150,34 @@ pytest tests/test_voice_gui.py
 ```
 
 For cross-team contracts, data schemas, and integration milestones, see [INTEGRATION.md](INTEGRATION.md). For per-member deliverables and acceptance criteria, see [TASKS.md](TASKS.md).
+
+---
+
+## Feature 1 delivered: data pipeline & thermal environment
+
+F1 is merged and usable by F2-F6:
+
+| Module | Contents |
+| :--- | :--- |
+| `src/data/alibaba_preprocessor.py` | Download + parse the Alibaba PAI GPU trace |
+| `src/data/trace_loader.py` | Clean, cache, time-split into episode job streams |
+| `src/env/physics_model.py` | RC thermal physics for GPUs / racks / data center |
+| `src/env/thermal_env.py` | `ThermalGPUEnv` (Gymnasium), discrete state for tabular RL |
+| `src/env/adaptive_controller.py` | Mid-episode heat waves, cooling failures, load spikes |
+| `src/config.py` | YAML config, seeding, `StepLogger` |
+| `src/baselines.py` | Random / round-robin / coolest-first baselines + `evaluate()` |
+
+Full API reference, reward definition and baselines table: **[docs/F1_API.md](docs/F1_API.md)**.
+
+```python
+from src.config import make_env
+
+env, cfg = make_env("configs/default.yaml")
+obs, info = env.reset(seed=cfg["seed"])
+```
+
+`info` from `reset()` / `step()` carries the keys required by
+[INTEGRATION.md](INTEGRATION.md) section 1.1 — `rack_temps`, `rack_utils`,
+`cooling_power_kw`, `compute_power_kw`, `queue_length`, `sla_violations`, `pue`,
+`step_index` — plus the richer F1 telemetry (`reward_terms`, `racks`,
+`conditions`, `discrete_state`, ...). Run `python -m pytest -q` to verify (110 tests).

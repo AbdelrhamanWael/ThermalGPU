@@ -1,0 +1,256 @@
+# F1 — Data pipeline, thermal physics & Gymnasium environment
+
+*Reference for Features 2-6. The API below is frozen: talk to the F1
+owner before changing any signature or `info` key.*
+
+Thermal-aware GPU data center simulator and reinforcement-learning environment.
+An agent places incoming jobs on GPUs and sets rack cooling, trading off
+energy, overheating (throttling and hard shutdowns) and job waiting time.
+Workloads come from the Alibaba PAI GPU trace or a synthetic generator, and
+conditions can change mid-episode (heat waves, cooling failures, load spikes).
+
+## Install
+
+```bash
+pip install -r requirements.txt
+python -m pytest -q
+```
+
+Python 3.11+. Optional: `pip install pyarrow` to cache the trace as Parquet.
+
+## Quick start
+
+```python
+from src.env import ThermalGPUEnv, EnvConfig
+
+env = ThermalGPUEnv(EnvConfig())
+obs, info = env.reset(seed=0)
+done = False
+while not done:
+    action = env.action_space.sample()          # your agent here
+    obs, reward, terminated, truncated, info = env.step(action)
+    done = terminated or truncated
+print(info["jobs_completed"], info["total_energy_kwh"], info["total_violations"])
+```
+
+From a config file (recommended, so runs are reproducible):
+
+```python
+from src.config import make_env
+
+env, cfg = make_env("configs/default.yaml")     # or trace.yaml / adaptive.yaml
+obs, info = env.reset(seed=cfg["seed"])
+```
+
+## Environment API
+
+The API is **frozen**: Features 2–6 build on it. Talk to the Feature 1 owner
+before changing it.
+
+### Action: `MultiDiscrete([n_targets + 1, n_cooling, ...])`
+
+| Index | Meaning |
+|---|---|
+| `a[0]` | Where to place the job at the head of the queue. `placement="rack"` (default): `0..n_racks-1` puts it on the coolest free GPU in that rack. `placement="gpu"`: `0..n_gpus-1` puts it on that GPU. The last value (`env.defer_action`) leaves it queued. |
+| `a[1:]` | Cooling level index into `cooling_levels` (default `0.25, 0.5, 0.75, 1.0`). One value for the whole room, or one per rack with `per_rack_cooling: true`. |
+
+Placing on a full or offline target is an **invalid action**: the job stays
+queued and a small penalty applies. Out-of-range actions raise `ValueError`.
+
+Tabular agents can use a single integer action instead:
+`env.n_flat_actions`, `env.flat_to_action(i)`, `env.action_to_flat(a)`.
+
+### Observation: `Box(0, 1, (obs_dim,), float32)`
+
+`env.obs_layout` maps each name to its slice or index:
+
+| Name | Size | Value |
+|---|---|---|
+| `gpu_temp` | n_gpus | (T − ambient) / (t_max − ambient) |
+| `gpu_util` | n_gpus | requested utilization of the running job |
+| `gpu_status` | n_gpus | 0 ok, 0.5 throttled, 1 offline |
+| `rack_cooling` | n_racks | current cooling level |
+| `queue_len` | 1 | jobs waiting / 50 |
+| `head_duration`, `head_util` | 1 each | next job's length / 240 steps, its utilization |
+| `ambient` | 1 | room temperature / 50 °C |
+| `time` | 1 | step / max_steps |
+
+### Discrete state (for tabular RL)
+
+`env.discrete_state()` returns a tuple; `env.discrete_state_index()` returns
+an int in `[0, env.n_discrete_states)`. Each rack contributes its max-temp
+bin (`<60, <75, <83, ≥83 °C`) and load bin (`empty, ≤50%, <100%, full`),
+followed by a queue bin (`0, 1–2, 3–5, 6+`) and the current cooling index or
+indices. The bin edges are set in `EnvConfig`.
+
+### Reward
+
+```
+reward = −( energy_kWh·w_energy + throttled_GPUs·w_throttle + violations·w_violation
+          + queued_jobs·w_wait + dropped_jobs·w_drop + invalid·w_invalid )
+         + completed_jobs·w_complete
+```
+
+The weights are in `RewardWeights` (or the `reward:` section of the config).
+Each term for the current step is in `info["reward_terms"]`.
+
+### Episode end
+
+* `truncated` once `max_steps` is reached (default 1440 = one day at 60 s steps).
+* `terminated` when the workload has no more jobs and none are queued or running
+  (trace replay only).
+
+### `info`
+
+`t`, `reward_terms`, `invalid_action`, `queue_len`, `running`,
+`jobs_completed`, `jobs_dropped`, `jobs_preempted`, `mean_wait`,
+`total_energy_kwh`, `pue`, `total_violations`, `stats` (the physics
+`StepStats` for this step), `conditions` (ambient temperature, cooling
+efficiency, maintenance GPUs, active events), `racks` (one `rack_view` per
+rack) and `discrete_state`.
+
+### Hooks for each feature
+
+| Feature | What to use |
+|---|---|
+| F2 Tabular RL | `discrete_state_index()`, `n_discrete_states`, `flat_to_action()`, `src.baselines` |
+| F3 MARL | `per_rack_cooling: true`, `env.rack_view(rack_id)`, `info["racks"]` |
+| F4 HRL | `env.apply_cooling(idx)` and `env.place_job(target)` can be called separately, then `env.advance()`. `step()` is just those three calls. |
+| F5 Online RL / drift | `env.set_ambient(T)`, `info["conditions"]`, the `adaptive:` config. Cooling efficiency is deliberately hidden from the observation, so agents must detect a failure from temperatures. |
+| F6 GUI | `env.dc` (racks and GPUs with live temperatures), `StepLogger` CSV, `info["racks"]` |
+
+## Physics (src/env/physics_model.py)
+
+Each GPU is a lumped thermal mass, integrated exactly so the model stays
+stable at any `dt`:
+
+```
+C·dT/dt = P(util) − (k_passive + k_cooling·cooling)·(T − T_inlet)
+P(util) = P_idle + (P_max − P_idle)·util
+```
+
+* At 83 °C a GPU throttles: it runs at half speed (a running job progresses
+  half as fast) until it cools below 78 °C.
+* At 95 °C it trips offline: its job is dropped and re-queued (penalized), and
+  the GPU stays offline until it cools down.
+* Rack cooling power = `cooling_max_power · level³` (fan law). Some hot air
+  recirculates into the rack's inlet. Energy and PUE are tracked.
+
+All constants are in `ThermalParams` / the `thermal:` config section.
+
+## Alibaba trace (Tasks 1.3–1.5)
+
+```bash
+python scripts/download_trace.py --check     # -> data/raw/pai_{task,job}_table.csv
+```
+
+Raw data and caches live in `data/raw/` and `data/cache/` and are git-ignored.
+**Do not commit them.**
+
+How the trace is turned into simulator jobs:
+1. **Parse** (`src.data.parse_trace`): task rows are grouped into one
+   row per job. GPU = Σ plan_gpu·inst_num / 100, CPU and memory likewise. The
+   submit time comes from the job table. Rows with missing times, zero or
+   negative duration, or negative requests are dropped and counted in a
+   `ParseReport`.
+2. **Preprocess** (`preprocess`): keep GPU jobs, convert to steps, cap requests
+   at the cluster size, optionally compress time (`time_scale`).
+3. **Split** (`time_split`): by submit time, so every test job comes after
+   every train job (no leakage).
+4. **Cache** (`load_jobs`): the cache is rebuilt automatically when the raw
+   files or the options change.
+5. **Replay** (`TraceWorkload`): fractional requests (0.5 GPU) become one job
+   at 50% utilization, and multi-GPU jobs are split into single-GPU jobs (gang
+   scheduling is not modelled). `keep_prob` thins the real ~6,500-GPU cluster's
+   jobs down to ours, and `random_start` + `window` give each episode a
+   different slice of the trace.
+
+What the real trace looks like: 1.26M task rows become 759k jobs over about
+63 days. Rows with no end time (tasks still running when the trace was
+captured) are dropped. Keeping GPU jobs up to a day long leaves 714k jobs,
+with a median length of ~10 min and a median request of 1 GPU (99th
+percentile: 30 GPUs).
+
+`keep_prob` tuning (32 GPUs, coolest-first, 6 random training days):
+
+| keep_prob | Avg busy | Avg wait | Final queue | Return |
+|---|---|---|---|---|
+| 0.005 | 22% | 4 steps | 2.5 | −154 |
+| 0.008 | 36% | 9 | 5.3 | −207 |
+| **0.010** (default) | **45%** | **14** | **9.5** | **−247** |
+| 0.011 | 48% | 20 | 13.5 | −275 |
+| 0.013 | 59% | 47 | 17.0 | −414 |
+
+Waits rise sharply above ~0.011, because bursts of large multi-GPU jobs
+pile up. With 0.010 a random policy scores −544, so smart placement and
+cooling clearly pay off.
+
+Trace: [alibaba/clusterdata cluster-trace-gpu-v2020](https://github.com/alibaba/clusterdata/tree/master/cluster-trace-gpu-v2020).
+Please cite Weng et al., *MLaaS in the Wild*, NSDI '22.
+
+## Adaptive environment (Task 1.6, Bonus 4)
+
+Add an `adaptive:` section (see `configs/adaptive.yaml`) or pass `EnvConfig(adaptive=AdaptiveConfig(...))`:
+
+| Event | Effect |
+|---|---|
+| `ambient_shift` | room temperature += magnitude °C |
+| `cooling_failure` | a rack (or every rack) loses `magnitude` (0–1) of its cooling effectiveness; power is still drawn |
+| `load_spike` | `magnitude` extra jobs per step |
+| `gpu_offline` | a GPU goes into maintenance; its job is preempted (no drop penalty) |
+
+There is also a day/night ambient cycle (`day_night_amplitude`), random events
+whose rate and size scale with `difficulty` (0–1), and a curriculum preset
+`AdaptiveConfig.curriculum(d)`. Events are drawn at `reset(seed)`, so a seed
+always gives the same scenario. With no events, the environment is
+bit-identical to the static one.
+
+## Logging (Task 1.7)
+
+Set `logging: {csv_path: runs/x.csv}` in the config, or wrap the env yourself:
+`StepLogger(env, "runs/x.csv")`. It writes one row per step with the reward
+terms, temperatures, energy, PUE, queue and cooling levels.
+`src.config.seed_everything(seed)` seeds Python, NumPy (and torch if
+installed).
+
+## Baselines (Task 1.8)
+
+```bash
+python scripts/run_baselines.py --config configs/default.yaml --seeds 0 1 2
+```
+
+`RandomPolicy`, `RoundRobinPolicy`, `CoolestFirstPolicy` (cooling either
+fixed or reactive to the hottest GPU). All share the `policy(env) -> action`
+interface, and `evaluate(env, policy, seeds)` averages the metrics. Default
+config, seeds 0–1:
+
+| Policy | Return | Jobs done | Throttle GPU-steps | kWh | PUE |
+|---|---|---|---|---|---|
+| random | −218.7 | 682 | 1312 | 196.8 | 1.42 |
+| round_robin | −147.5 | 684 | 0 | 204.9 | 1.48 |
+| coolest_first | **−147.3** | 684 | 0 | 204.8 | 1.48 |
+| coolest_first, max cooling | −225.4 | 684 | 0 | 282.9 | 2.04 |
+
+RL agents should beat **−147** by adjusting cooling to the load.
+
+## Layout (F1 files inside the team repository)
+
+```
+src/data/
+  alibaba_preprocessor.py   trace download + parsing      (Task 1.3)
+  trace_loader.py           preprocessing, split, cache   (Task 1.4)
+src/env/
+  physics_model.py          GPU / Rack / DataCenter RC physics (Task 1.1)
+  thermal_env.py            ThermalGPUEnv (Gymnasium)          (Task 1.2)
+  workload.py               Job, SyntheticWorkload, TraceWorkload
+  adaptive_controller.py    mid-episode events (Bonus 4)       (Task 1.6)
+src/config.py               YAML config, seeding, StepLogger
+src/baselines.py            baseline policies + evaluate()
+configs/                    default.yaml, trace.yaml, adaptive.yaml
+scripts/                    download_trace.py, run_baselines.py, make_sample_trace.py
+tests/                      pytest suite (tests/data has a made-up trace sample)
+```
+
+Import paths are absolute from the repository root, e.g.
+`from src.env import ThermalGPUEnv, EnvConfig` and
+`from src.data import parse_trace, load_jobs`.

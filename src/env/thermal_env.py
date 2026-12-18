@@ -1,0 +1,421 @@
+"""Gymnasium environment around the thermal core (Feature 1, Task 1.2).
+
+API (frozen for Features 2-6; change only with a heads-up to the team)
+---------------------------------------------------------------------
+    env = ThermalGPUEnv(EnvConfig())
+    obs, info = env.reset(seed=0)
+    obs, reward, terminated, truncated, info = env.step(action)
+
+Action  ``MultiDiscrete([n_targets + 1, n_cooling (, n_cooling per rack...)])``
+    a[0]   where to put the job at the head of the queue.
+           placement="rack": 0..n_racks-1 -> coolest free GPU in that rack
+           placement="gpu" : 0..n_gpus-1  -> that GPU
+           last index (n_targets) = defer (leave the job queued)
+    a[1:]  cooling level index into ``cfg.cooling_levels``; one global value,
+           or one per rack when ``per_rack_cooling=True``.
+    Flat (Discrete) form for tabular agents: ``flat_to_action`` /
+    ``action_to_flat`` / ``n_flat_actions``.
+
+Observation  ``Box(0, 1, (obs_dim,), float32)``; see ``env.obs_layout``:
+    per GPU   temp (normalized ambient..t_max), utilization, status
+              (0 ok, 0.5 throttled, 1 offline)
+    per rack  cooling level
+    global    queue length, head job duration, head job util, ambient, time
+
+Tabular state  ``env.discrete_state()`` -> tuple of ints, sizes in
+    ``env.discrete_state_sizes``; ``env.discrete_state_index()`` -> int.
+    Per rack: max-temp bin, load bin. Then queue bin, cooling index(es).
+
+Reward  = -(energy + throttle + violation + wait + drop + invalid) + complete,
+    each term weighted by ``RewardWeights``; the terms are in
+    ``info["reward_terms"]``.
+
+Hooks for the other features
+    MARL (F3): ``rack_view(rack_id)``, per-rack cooling, ``info["racks"]``.
+    HRL  (F4): ``apply_cooling(levels)`` and ``place_job(target)`` can be
+               called separately; ``step`` is just both + ``advance``.
+    Online (F5) / adaptive (1.6): ``set_ambient``, ``info["conditions"]``,
+               ``EnvConfig.adaptive`` (see ``events.py``). Cooling efficiency
+               is deliberately NOT in the observation: agents must infer a
+               cooling failure from temperatures (drift detection).
+"""
+
+from __future__ import annotations
+
+import math
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Optional, Sequence
+
+import gymnasium as gym
+import numpy as np
+from gymnasium import spaces
+
+from .adaptive_controller import AdaptiveConfig, EventScheduler
+from .physics_model import DataCenter, ThermalParams
+from .workload import Job, SyntheticWorkload, Workload
+
+SPIKE_JOB_ID_BASE = 1_000_000_000   # ids of jobs injected by load_spike events
+
+
+@dataclass(frozen=True)
+class RewardWeights:
+    energy: float = 1.0       # per kWh (IT + cooling)
+    throttle: float = 0.05    # per throttled GPU per step
+    violation: float = 5.0    # per GPU that hit t_max
+    wait: float = 0.01        # per queued job per step
+    drop: float = 2.0         # per job killed by a thermal trip
+    invalid: float = 0.1      # per placement on a busy/offline target
+    complete: float = 0.1     # bonus per finished job
+
+
+@dataclass
+class EnvConfig:
+    n_racks: int = 4
+    gpus_per_rack: int = 8
+    thermal: ThermalParams = field(default_factory=ThermalParams)
+    cooling_levels: tuple[float, ...] = (0.25, 0.5, 0.75, 1.0)
+    per_rack_cooling: bool = False
+    placement: str = "rack"                 # "rack" or "gpu"
+    max_steps: int = 1440                   # one day at dt = 60 s
+    reward: RewardWeights = field(default_factory=RewardWeights)
+    workload: Optional[Workload] = None     # default: SyntheticWorkload()
+    adaptive: Optional[AdaptiveConfig] = None   # Task 1.6; None = static env
+    # observation normalization caps
+    max_queue_obs: int = 50
+    max_duration_obs: int = 240
+    ambient_obs_max: float = 50.0
+    # tabular discretization (bin edges)
+    temp_bin_edges: tuple[float, ...] = (60.0, 75.0, 83.0)
+    load_bin_edges: tuple[float, ...] = (1e-9, 0.5, 1.0 - 1e-9)
+    queue_bin_edges: tuple[int, ...] = (1, 3, 6)
+
+    def __post_init__(self) -> None:
+        if self.placement not in ("rack", "gpu"):
+            raise ValueError("placement must be 'rack' or 'gpu'")
+        if not self.cooling_levels or any(not 0.0 <= c <= 1.0 for c in self.cooling_levels):
+            raise ValueError("cooling_levels must be non-empty and in [0, 1]")
+        if self.max_steps < 1:
+            raise ValueError("max_steps must be >= 1")
+        for name in ("temp_bin_edges", "load_bin_edges", "queue_bin_edges"):
+            edges = getattr(self, name)
+            if list(edges) != sorted(edges):
+                raise ValueError(f"{name} must be sorted")
+
+
+class ThermalGPUEnv(gym.Env):
+    metadata = {"render_modes": []}
+
+    def __init__(self, config: Optional[EnvConfig] = None) -> None:
+        super().__init__()
+        self.cfg = cfg = config or EnvConfig()
+        self.workload: Workload = cfg.workload or SyntheticWorkload()
+        self.dc = DataCenter(cfg.n_racks, cfg.gpus_per_rack, cfg.thermal)
+        self.n_gpus = cfg.n_racks * cfg.gpus_per_rack
+        self.base_ambient = cfg.thermal.ambient_temp
+        self.scheduler: Optional[EventScheduler] = None
+        if cfg.adaptive is not None and cfg.adaptive.enabled:
+            self.scheduler = EventScheduler(cfg.adaptive, cfg.n_racks, self.n_gpus, cfg.max_steps)
+        self.n_targets = cfg.n_racks if cfg.placement == "rack" else self.n_gpus
+        self.defer_action = self.n_targets
+        n_cool = len(cfg.cooling_levels)
+        n_cool_dims = cfg.n_racks if cfg.per_rack_cooling else 1
+        self.action_space = spaces.MultiDiscrete([self.n_targets + 1] + [n_cool] * n_cool_dims)
+
+        g, r = self.n_gpus, cfg.n_racks
+        self.obs_layout = {
+            "gpu_temp": slice(0, g),
+            "gpu_util": slice(g, 2 * g),
+            "gpu_status": slice(2 * g, 3 * g),
+            "rack_cooling": slice(3 * g, 3 * g + r),
+            "queue_len": 3 * g + r,
+            "head_duration": 3 * g + r + 1,
+            "head_util": 3 * g + r + 2,
+            "ambient": 3 * g + r + 3,
+            "time": 3 * g + r + 4,
+        }
+        self.obs_dim = 3 * g + r + 5
+        self.observation_space = spaces.Box(0.0, 1.0, (self.obs_dim,), np.float32)
+
+        self.discrete_state_sizes: tuple[int, ...] = (
+            (len(cfg.temp_bin_edges) + 1, len(cfg.load_bin_edges) + 1) * cfg.n_racks
+            + (len(cfg.queue_bin_edges) + 1,)
+            + (n_cool,) * n_cool_dims
+        )
+        self._init_episode_state()
+
+    # ------------------------------------------------------------------ setup
+    def _init_episode_state(self) -> None:
+        self.t = 0
+        self.queue: deque[Job] = deque()
+        self.running: dict[int, Job] = {}       # gpu_id -> job
+        self.completed: list[Job] = []
+        self.jobs_dropped = 0
+        self.jobs_preempted = 0
+        self._spike_rate = 0.0
+        self._next_spike_id = SPIKE_JOB_ID_BASE
+        self.conditions: dict = {}
+        self.cooling_idx = [len(self.cfg.cooling_levels) - 1] * (
+            self.cfg.n_racks if self.cfg.per_rack_cooling else 1
+        )
+
+    def reset(self, *, seed: Optional[int] = None, options: Optional[dict] = None):
+        super().reset(seed=seed)
+        self.dc.reset()
+        self.base_ambient = self.cfg.thermal.ambient_temp
+        self._init_episode_state()
+        self.workload.reset(self.np_random)
+        if self.scheduler is not None:
+            self.scheduler.reset(self.np_random)
+        self.apply_cooling(self.cooling_idx)
+        self._apply_conditions()
+        self._enqueue_arrivals()
+        return self._obs(), self._info(reward_terms={}, invalid=False, stats=None)
+
+    # ---------------------------------------------------------------- actions
+    def apply_cooling(self, cooling_idx: Sequence[int] | int) -> None:
+        """Set cooling by index into cfg.cooling_levels (one, or one per rack)."""
+        idx = [int(cooling_idx)] if np.isscalar(cooling_idx) else [int(i) for i in cooling_idx]
+        if len(idx) != len(self.cooling_idx):
+            raise ValueError(f"expected {len(self.cooling_idx)} cooling indices, got {len(idx)}")
+        n = len(self.cfg.cooling_levels)
+        if any(not 0 <= i < n for i in idx):
+            raise ValueError(f"cooling index out of range [0, {n})")
+        self.cooling_idx = idx
+        levels = [self.cfg.cooling_levels[i] for i in idx]
+        self.dc.set_cooling(levels if len(levels) > 1 else levels[0])
+
+    def place_job(self, target: int) -> bool:
+        """Place the head-of-queue job. Returns False if the placement was invalid.
+
+        Deferring, or any target when the queue is empty, is a valid no-op.
+        """
+        target = int(target)
+        if not 0 <= target <= self.n_targets:
+            raise ValueError(f"placement target {target} out of range [0, {self.n_targets}]")
+        if target == self.defer_action or not self.queue:
+            return True
+        if self.cfg.placement == "rack":
+            free = [g for g in self.dc.racks[target].gpus if g.available]
+            if not free:
+                return False
+            gpu = min(free, key=lambda g: (g.temp, g.gpu_id))
+        else:
+            gpu = self.dc.gpu(target)
+            if not gpu.available:
+                return False
+        job = self.queue.popleft()
+        gpu.assign_job(job.job_id, job.utilization)
+        job.gpu_id = gpu.gpu_id
+        if job.start_step is None:
+            job.start_step = self.t
+        self.running[gpu.gpu_id] = job
+        return True
+
+    def step(self, action):
+        action = np.asarray(action, dtype=np.int64).reshape(-1)
+        if not self.action_space.contains(action):
+            raise ValueError(f"invalid action {action.tolist()} for {self.action_space}")
+        self.apply_cooling(action[1:].tolist())
+        valid = self.place_job(int(action[0]))
+        return self.advance(invalid=not valid)
+
+    def advance(self, invalid: bool = False):
+        """Run physics + job progress for one step and build the transition."""
+        if self.t >= self.cfg.max_steps:
+            raise RuntimeError("episode is over; call reset()")
+        # Progress rate during this interval: 1.0 at full speed, lower when throttled.
+        rates = {
+            gid: self.dc.gpu(gid).effective_utilization / job.utilization
+            for gid, job in self.running.items()
+        }
+        stats = self.dc.step()
+
+        finished, dropped = 0, 0
+        for gid in list(self.running):
+            job, gpu = self.running[gid], self.dc.gpu(gid)
+            if gpu.job_id != job.job_id:            # tripped offline -> job killed
+                self._requeue(gid)
+                dropped += 1
+                continue
+            job.remaining -= rates[gid]
+            if job.remaining <= 1e-9:
+                gpu.release_job()
+                del self.running[gid]
+                job.finish_step = self.t + 1
+                self.completed.append(job)
+                finished += 1
+        self.jobs_dropped += dropped
+
+        self.t += 1
+        self._apply_conditions()
+        self._enqueue_arrivals()
+
+        w = self.cfg.reward
+        terms = {
+            "energy": -w.energy * (stats.it_energy + stats.cooling_energy) / 3.6e6,
+            "throttle": -w.throttle * stats.throttled_gpus,
+            "violation": -w.violation * stats.violations,
+            "wait": -w.wait * len(self.queue),
+            "drop": -w.drop * dropped,
+            "invalid": -w.invalid * float(invalid),
+            "complete": w.complete * finished,
+        }
+        reward = float(sum(terms.values()))
+        terminated = bool(
+            self.workload.exhausted(self.t) and not self.queue and not self.running
+        )
+        truncated = self.t >= self.cfg.max_steps
+        info = self._info(reward_terms=terms, invalid=invalid, stats=stats)
+        return self._obs(), reward, terminated, truncated, info
+
+    # ---------------------------------------------------- flat action helpers
+    @property
+    def n_flat_actions(self) -> int:
+        return int(np.prod(self.action_space.nvec))
+
+    def flat_to_action(self, a: int) -> np.ndarray:
+        if not 0 <= a < self.n_flat_actions:
+            raise ValueError(f"flat action {a} out of range")
+        return np.array(np.unravel_index(int(a), tuple(self.action_space.nvec)), dtype=np.int64)
+
+    def action_to_flat(self, action) -> int:
+        return int(np.ravel_multi_index(tuple(np.asarray(action, dtype=np.int64)),
+                                        tuple(self.action_space.nvec)))
+
+    # ------------------------------------------------------------ observation
+    def _obs(self) -> np.ndarray:
+        p, cfg, L = self.dc.params, self.cfg, self.obs_layout
+        o = np.zeros(self.obs_dim, dtype=np.float64)
+        gpus = self.dc.gpus
+        o[L["gpu_temp"]] = [(g.temp - p.ambient_temp) / (p.t_max - p.ambient_temp) for g in gpus]
+        o[L["gpu_util"]] = [g.utilization for g in gpus]
+        o[L["gpu_status"]] = [1.0 if g.offline else 0.5 if g.throttled else 0.0 for g in gpus]
+        o[L["rack_cooling"]] = [r.cooling_level for r in self.dc.racks]
+        o[L["queue_len"]] = len(self.queue) / cfg.max_queue_obs
+        if self.queue:
+            o[L["head_duration"]] = self.queue[0].duration / cfg.max_duration_obs
+            o[L["head_util"]] = self.queue[0].utilization
+        o[L["ambient"]] = self.dc.ambient_temp / cfg.ambient_obs_max
+        o[L["time"]] = self.t / cfg.max_steps
+        return np.clip(o, 0.0, 1.0).astype(np.float32)
+
+    def discrete_state(self) -> tuple[int, ...]:
+        cfg = self.cfg
+        parts: list[int] = []
+        for rack in self.dc.racks:
+            max_t = max(g.temp for g in rack.gpus)
+            load = sum(not g.available for g in rack.gpus) / len(rack.gpus)
+            parts.append(int(np.searchsorted(cfg.temp_bin_edges, max_t, side="right")))
+            parts.append(int(np.searchsorted(cfg.load_bin_edges, load, side="right")))
+        parts.append(int(np.searchsorted(cfg.queue_bin_edges, len(self.queue), side="right")))
+        parts.extend(self.cooling_idx)
+        return tuple(parts)
+
+    def discrete_state_index(self) -> int:
+        return int(np.ravel_multi_index(self.discrete_state(), self.discrete_state_sizes))
+
+    @property
+    def n_discrete_states(self) -> int:
+        return int(np.prod(self.discrete_state_sizes))
+
+    # ------------------------------------------------------------------ hooks
+    def rack_view(self, rack_id: int) -> dict:
+        """Local view of one rack (for per-rack MARL agents)."""
+        rack = self.dc.racks[rack_id]
+        return {
+            "temps": [g.temp for g in rack.gpus],
+            "utils": [g.utilization for g in rack.gpus],
+            "free_gpus": sum(g.available for g in rack.gpus),
+            "throttled": sum(g.throttled for g in rack.gpus),
+            "offline": sum(g.offline for g in rack.gpus),
+            "cooling_level": rack.cooling_level,
+            "inlet_temp": rack.inlet_temp,
+            "queue_len": len(self.queue),
+        }
+
+    def set_ambient(self, temp: float) -> None:
+        """Change the base room temperature mid-episode (drift experiments).
+        With adaptive events on, the day/night cycle and ambient shifts are
+        added on top of this base."""
+        if not math.isfinite(temp):
+            raise ValueError("ambient temperature must be finite")
+        self.base_ambient = float(temp)
+        self._apply_conditions()
+
+    # -------------------------------------------------------- adaptive events
+    def _requeue(self, gid: int) -> Job:
+        job = self.running.pop(gid)
+        job.remaining, job.gpu_id = float(job.duration), None
+        job.restarts += 1
+        self.queue.appendleft(job)
+        return job
+
+    def _apply_conditions(self) -> None:
+        if self.scheduler is None:
+            self.dc.ambient_temp = self.base_ambient
+            self.conditions = {
+                "ambient_temp": self.dc.ambient_temp,
+                "cooling_efficiency": [r.cooling_efficiency for r in self.dc.racks],
+                "maintenance_gpus": [],
+                "load_spike_rate": 0.0,
+                "active_events": [],
+            }
+            return
+        c = self.scheduler.conditions(self.t, self.base_ambient)
+        self.dc.ambient_temp = c.ambient_temp
+        for rack, eff in zip(self.dc.racks, c.cooling_efficiency):
+            rack.cooling_efficiency = eff
+        for gpu in self.dc.gpus:
+            want = gpu.gpu_id in c.maintenance_gpus
+            if want and not gpu.maintenance:
+                if gpu.gpu_id in self.running:
+                    self._requeue(gpu.gpu_id)
+                    self.jobs_preempted += 1
+                gpu.set_maintenance(True)
+            elif not want and gpu.maintenance:
+                gpu.set_maintenance(False)
+        self._spike_rate = c.load_spike_rate
+        self.conditions = c.as_dict()
+
+    def _enqueue_arrivals(self) -> None:
+        self.queue.extend(self.workload.arrivals(self.t))
+        if self._spike_rate > 0:
+            rng = self.np_random
+            mean = self.cfg.adaptive.spike_mean_duration
+            for _ in range(int(rng.poisson(self._spike_rate))):
+                dur = max(1, int(rng.geometric(1.0 / max(1.0, mean))))
+                self.queue.append(Job(self._next_spike_id, self.t, dur,
+                                      float(rng.uniform(0.6, 1.0)), source_id="spike"))
+                self._next_spike_id += 1
+
+    def _info(self, reward_terms: dict, invalid: bool, stats) -> dict:
+        waits = [j.start_step - j.submit_step for j in self.completed]
+        return {
+            "t": self.t,
+            "reward_terms": reward_terms,
+            "invalid_action": invalid,
+            "queue_len": len(self.queue),
+            "running": len(self.running),
+            "jobs_completed": len(self.completed),
+            "jobs_dropped": self.jobs_dropped,
+            "jobs_preempted": self.jobs_preempted,
+            "mean_wait": float(np.mean(waits)) if waits else 0.0,
+            "total_energy_kwh": self.dc.total_energy / 3.6e6,
+            "pue": self.dc.pue,
+            "total_violations": self.dc.total_violations,
+            "stats": stats,
+            "conditions": self.conditions,
+            "racks": [self.rack_view(i) for i in range(self.cfg.n_racks)],
+            "discrete_state": self.discrete_state(),
+            # --- team contract keys, see INTEGRATION.md section 1.1 ---
+            "rack_temps": np.array([max(g.temp for g in r.gpus) for r in self.dc.racks]),
+            "rack_utils": np.array([sum(g.utilization for g in r.gpus) / len(r.gpus)
+                                    for r in self.dc.racks]),
+            "cooling_power_kw": (stats.cooling_power if stats is not None
+                                 else sum(r.cooling_power for r in self.dc.racks)) / 1000.0,
+            "compute_power_kw": (stats.it_power if stats is not None else 0.0) / 1000.0,
+            "queue_length": len(self.queue),
+            "sla_violations": stats.violations if stats is not None else 0,
+            "step_index": self.t,
+        }
