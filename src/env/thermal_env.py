@@ -51,6 +51,7 @@ import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
 
+from ..interfaces.env_contract import StateSnapshot
 from .adaptive_controller import AdaptiveConfig, EventScheduler
 from .physics_model import DataCenter, ThermalParams
 from .workload import Job, SyntheticWorkload, Workload
@@ -343,6 +344,42 @@ class ThermalGPUEnv(gym.Env):
         self.base_ambient = float(temp)
         self._apply_conditions()
 
+    def get_state_snapshot(self) -> StateSnapshot:
+        """Full continuous state, read from the live env (GUI, MARL, drift).
+
+        Keys are listed in ``src.interfaces.env_contract.StateSnapshot``. Every
+        key that is also in ``info`` holds the same value as the ``info`` of the
+        last ``reset()``/``step()`` (power is that step's average; compute power
+        is 0.0 right after ``reset()``). Nothing is modified.
+        """
+        racks, gpus = self.dc.racks, self.dc.gpus
+        stats = getattr(self, "_last_stats", None)
+        return {
+            "step_index": self.t,
+            "t": self.t,
+            "max_steps": self.cfg.max_steps,
+            "ambient_temp": float(self.dc.ambient_temp),
+            "rack_temps": np.array([max(g.temp for g in r.gpus) for r in racks]),
+            "rack_inlet_temps": np.array([r.inlet_temp for r in racks], dtype=np.float64),
+            "rack_cooling_levels": np.array([r.cooling_level for r in racks], dtype=np.float64),
+            "rack_utils": np.array([sum(g.utilization for g in r.gpus) / len(r.gpus)
+                                    for r in racks]),
+            "free_gpus": int(sum(g.available for g in gpus)),
+            "throttled_gpus": int(sum(g.throttled for g in gpus)),
+            "offline_gpus": int(sum(g.offline for g in gpus)),
+            "cooling_power_kw": (stats.cooling_power if stats is not None
+                                 else sum(r.cooling_power for r in racks)) / 1000.0,
+            "compute_power_kw": (stats.it_power if stats is not None else 0.0) / 1000.0,
+            "pue": self.dc.pue,
+            "queue_length": len(self.queue),
+            "running_jobs": len(self.running),
+            "jobs_completed": len(self.completed),
+            "total_violations": self.dc.total_violations,
+            "sla_violations": stats.violations if stats is not None else 0,
+            "conditions": dict(self.conditions),
+            "discrete_state": self.discrete_state(),
+        }
+
     # -------------------------------------------------------- adaptive events
     def _requeue(self, gid: int) -> Job:
         job = self.running.pop(gid)
@@ -390,6 +427,7 @@ class ThermalGPUEnv(gym.Env):
                 self._next_spike_id += 1
 
     def _info(self, reward_terms: dict, invalid: bool, stats) -> dict:
+        self._last_stats = stats      # for get_state_snapshot()
         waits = [j.start_step - j.submit_step for j in self.completed]
         return {
             "t": self.t,
