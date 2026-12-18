@@ -1,0 +1,26 @@
+# Replay the Alibaba PAI GPU trace (download first: python scripts/download_trace.py)
+seed: 0
+
+env:
+  n_racks: 4
+  gpus_per_rack: 8
+  max_steps: 1440
+
+workload:
+  type: trace
+  task_table: data/raw/pai_task_table.csv
+  job_table: data/raw/pai_job_table.csv
+  cache_dir: data/cache
+  split: train             # all | train | test (split by time, no leakage)
+  train_frac: 0.8
+  # Thin the ~6,500-GPU cluster's jobs down to our 32 GPUs. Tuned on the real
+  # trace (train split, coolest-first baseline, 6 random days):
+  #   0.005 -> ~22% busy | 0.010 -> ~45% busy, ~14 min wait | 0.013 -> waits jump to ~47 min
+  # 0.010 stays below that knee and leaves headroom for load spikes.
+  keep_prob: 0.010
+  random_start: true       # each episode starts at a random point in the trace
+  window: 1440             # steps of trace per episode
+  max_duration: 86400      # drop jobs longer than a day (seconds)
+
+logging:
+  csv_path: runs/trace.csv

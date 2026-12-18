@@ -24,7 +24,7 @@ wheels/
 .venv/
 venv/
 ENV/
-env/
+/env/
 
 # Testing & Coverage
 .pytest_cache/
