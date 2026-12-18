@@ -1,0 +1,341 @@
+"""ThermalGPU 2D Data Center Floorplan GUI (tkinter, CPU only).
+
+Drives the *official* F1 ``ThermalGPUEnv`` through ``EnvBridge`` and any
+``AgentContract``-compatible agent (F1 baselines, F2 tabular/ensembles, F4 HRL)
+selected from the dropdown. Voice commands (``cool``, ``eco``, ``boost``,
+``hold``, ``status``, ``reset``) map to cooling overrides and GUI controls;
+when no microphone/model is available the on-screen buttons still work.
+
+Run:  python app.py        (from the repository root)
+"""
+from __future__ import annotations
+
+import threading
+import tkinter as tk
+from tkinter import ttk
+from typing import Any, Mapping, Optional
+
+from src.gui.agent_bridge import EnvBridge, build_agent_registry
+from src.gui.heatmap_renderer import (
+    GPU_COLORS, GPU_RUNNING, GPU_THROTTLED, GPU_OFFLINE,
+    gpu_grid, rack_layout, temp_color, throttle_state,
+)
+from src.gui.hud_panel import METRICS, format_metrics
+from src.gui.voice_controller import HELP, VoiceController
+from src.voice import COMMANDS, DEFAULT_MODEL_PATH
+
+BG, PANEL, TXT = "#12151c", "#1c212b", "#e6e9ef"
+LISTEN_SECONDS = 3.0
+
+
+class App(tk.Tk):
+    def __init__(self, bridge: Optional[EnvBridge] = None,
+                 agents: Optional[Mapping[str, Any]] = None,
+                 voice_model: str = DEFAULT_MODEL_PATH,
+                 seed: Optional[int] = None) -> None:
+        super().__init__()
+        self.title("ThermalGPU - Data Center Floorplan")
+        self.configure(bg=BG)
+        self.bridge = bridge or EnvBridge(seed=seed)
+        env = self.bridge.env
+        self.agents = dict(agents) if agents is not None else build_agent_registry(env)
+        if not self.agents:
+            raise ValueError("agent registry is empty")
+        self.speaker = self._make_speaker()
+        self.vc = VoiceController(self)
+        self.listener = None
+        try:
+            from src.voice import VoiceListener
+            if VoiceListener.available(voice_model):
+                self.listener = VoiceListener(voice_model)
+        except Exception as e:  # pragma: no cover - hardware dependent
+            print(f"[voice recognizer not loaded: {e}]  -> use the command buttons")
+        self.running = False
+        self.episodes = self.successes = 0
+        self.prev_throttled: set[int] = set()
+        self.prev_tariff = None
+        self.obs, self.info = self.bridge.reset(seed=seed)
+        self._reset_agents()
+        self.snap = self.bridge.snapshot()
+        self._build()
+        self.draw()
+        self.after(100, self._tick)
+
+    # ------------------------------------------------------------ plumbing
+    @staticmethod
+    def _make_speaker():
+        from src.voice import Speaker
+        return Speaker()
+
+    def _reset_agents(self) -> None:
+        for agent in self.agents.values():
+            reset = getattr(agent, "reset", None)
+            if callable(reset):
+                try:
+                    reset()
+                except TypeError:
+                    reset(seed=None)
+
+    def _current_agent(self):
+        return self.agents[self.agent_var.get()]
+
+    def _hrl_meta(self) -> Optional[dict]:
+        agent = self._current_agent()
+        fn = getattr(agent, "get_status_metadata", None)
+        return fn() if callable(fn) else None
+
+    # ------------------------------------------------------------ UI build
+    def _build(self) -> None:
+        top = tk.Frame(self, bg=PANEL)
+        top.pack(fill="x", padx=8, pady=6)
+        self.metric: dict[str, tk.Label] = {}
+        for key, label in METRICS:
+            f = tk.Frame(top, bg=PANEL)
+            f.pack(side="left", padx=10, pady=4)
+            tk.Label(f, text=label, bg=PANEL, fg="#8a93a6",
+                     font=("Segoe UI", 9)).pack()
+            self.metric[key] = tk.Label(f, text="-", bg=PANEL, fg=TXT,
+                                        font=("Segoe UI", 13, "bold"))
+            self.metric[key].pack()
+
+        n_racks = self.bridge.env.cfg.n_racks
+        lay = rack_layout(n_racks)
+        self.canvas = tk.Canvas(self, width=920, height=lay["canvas_height"],
+                                bg=BG, highlightthickness=0)
+        self.canvas.pack(padx=8)
+
+        ctl = tk.Frame(self, bg=BG)
+        ctl.pack(fill="x", padx=8, pady=4)
+        tk.Label(ctl, text="Agent:", bg=BG, fg=TXT).pack(side="left")
+        self.agent_var = tk.StringVar(value=list(self.agents)[0])
+        cb = ttk.Combobox(ctl, textvariable=self.agent_var, values=list(self.agents),
+                          state="readonly", width=26)
+        cb.pack(side="left", padx=6)
+        cb.bind("<<ComboboxSelected>>", lambda e: self.reset_episode())
+        for txt, fn in [("Start / Pause", self.toggle_pause), ("Step", self.single_step),
+                        ("Reset", self.reset_episode)]:
+            ttk.Button(ctl, text=txt, command=fn).pack(side="left", padx=3)
+        tk.Label(ctl, text="Speed:", bg=BG, fg=TXT).pack(side="left", padx=(14, 2))
+        self.speed = tk.Scale(ctl, from_=20, to=600, orient="horizontal", length=120,
+                              bg=BG, fg=TXT, highlightthickness=0, showvalue=False)
+        self.speed.set(150)
+        self.speed.pack(side="left")
+        self.mute = tk.BooleanVar(value=False)
+        tk.Checkbutton(ctl, text="Mute voice", variable=self.mute, bg=BG, fg=TXT,
+                       selectcolor=BG,
+                       command=lambda: setattr(self.speaker, "enabled",
+                                               not self.mute.get())).pack(side="right")
+
+        vox = tk.LabelFrame(self, text=" Voice control ", bg=BG, fg=TXT)
+        vox.pack(fill="x", padx=8, pady=4)
+        self.mic_btn = ttk.Button(
+            vox, text=f"🎤 Listen ({LISTEN_SECONDS:g} s)", command=self.listen_once,
+            state="normal" if self.listener else "disabled")
+        self.mic_btn.pack(side="left", padx=6, pady=4)
+        for c in COMMANDS:
+            ttk.Button(vox, text=c, width=7,
+                       command=lambda c=c: self.vc.handle(c)).pack(side="left", padx=2)
+        self.heard = tk.Label(vox, text="heard: -", bg=BG, fg="#8a93a6")
+        self.heard.pack(side="left", padx=10)
+        tk.Label(vox, text=" | ".join(f"{k}: {v}" for k, v in HELP.items()),
+                 bg=BG, fg="#5a6478", font=("Segoe UI", 8)).pack(side="left", padx=10)
+
+        self.logbox = tk.Text(self, height=5, bg=PANEL, fg=TXT, relief="flat")
+        self.logbox.pack(fill="x", padx=8, pady=(2, 8))
+
+    # ------------------------------------------------------------ helpers
+    def log(self, msg: str) -> None:
+        self.logbox.insert("end", msg + "\n")
+        self.logbox.see("end")
+
+    def speak(self, text: str, **kw) -> None:
+        self.speaker.say(text, **kw)
+        self.log("🔊 " + text)
+
+    # ------------------------------------------------------------ drawing
+    def draw(self) -> None:
+        c, s = self.canvas, self.snap
+        c.delete("all")
+        env = self.bridge.env
+        n_racks = env.cfg.n_racks
+        gpus_per_rack = env.cfg.gpus_per_rack
+        lay = rack_layout(n_racks)
+        cols, rows = gpu_grid(gpus_per_rack)
+        x0_base, y0, rw, rh = lay["x0"], lay["y0"], lay["rack_w"], lay["h"]
+
+        # zone brackets (Zone A / Zone B split for >= 4 racks, else halves)
+        halves = [("ZONE A", 0, n_racks // 2 or 1), ("ZONE B", n_racks // 2 or 1, n_racks)]
+        for name, r0, r1 in halves:
+            if r1 <= r0:
+                continue
+            zx0 = x0_base + r0 * (rw + lay["gap"]) - 6
+            zx1 = x0_base + r1 * (rw + lay["gap"]) - lay["gap"] + rw + 6
+            c.create_rectangle(zx0, 52, zx1, y0 + rh + 62, outline="#3a4357",
+                               dash=(4, 3))
+            c.create_text((zx0 + zx1) / 2, 64, text=name, fill="#8a93a6",
+                          font=("Segoe UI", 10, "bold"))
+
+        cell_w = (rw - 36) / cols
+        cell_h = 50
+        for r in range(n_racks):
+            x0 = x0_base + r * (rw + lay["gap"])
+            t = s["rack_temps"][r]
+            state = throttle_state(t)
+            c.create_rectangle(x0, y0, x0 + rw, y0 + rh, fill=temp_color(t),
+                               outline="#ff3b3b" if state else "#2a3140",
+                               width=4 if state else 1)
+            c.create_text(x0 + rw / 2, y0 - 22, text=f"RACK {r}", fill=TXT,
+                          font=("Segoe UI", 11, "bold"))
+            c.create_text(x0 + rw / 2, y0 - 6, text=f"{t:.1f} °C", fill=TXT,
+                          font=("Segoe UI", 11))
+            if state:
+                c.create_text(x0 + rw / 2, y0 + 14,
+                              text="THROTTLING" if state == "throttle" else "SHUTDOWN RISK",
+                              fill="white", font=("Segoe UI", 9, "bold"))
+            # GPU occupancy grid
+            occ = s["gpu_occupancy"][r]
+            for i, v in enumerate(occ[:gpus_per_rack]):
+                cx = x0 + 18 + (i % cols) * (cell_w + 8)
+                cy = y0 + 34 + (i // cols) * (cell_h + 10)
+                col = GPU_COLORS.get(v, GPU_COLORS[GPU_RUNNING])
+                c.create_rectangle(cx, cy, cx + cell_w, cy + cell_h,
+                                   fill=col, outline="#0b0d12")
+                c.create_text(cx + cell_w / 2, cy + cell_h / 2, text=f"GPU{i}",
+                              fill="#0b0d12" if v == 0 else "#ffffff",
+                              font=("Segoe UI", 8))
+            # cooling airflow bar
+            by = y0 + rh + 14
+            lvl = max(0.0, min(1.0, s["cooling_levels"][r]))
+            c.create_rectangle(x0, by, x0 + rw, by + 14, fill="#232a36", outline="")
+            c.create_rectangle(x0, by, x0 + rw * lvl, by + 14, fill="#35c4ff",
+                               outline="")
+            eff = s["cooling_efficiency"][r]
+            label = f"airflow {lvl * 100:.0f}%" + (f"  ⚠ fault {eff * 100:.0f}%"
+                                                   if eff < 1.0 else "")
+            c.create_text(x0 + rw / 2, by + 27, text=label, fill="#8a93a6",
+                          font=("Segoe UI", 8))
+            if r < n_racks - 1:                        # heat diffusion arrows
+                dx = x0 + rw
+                d = abs(t - s["rack_temps"][r + 1])
+                if d > 3:
+                    arrow = "→" if t > s["rack_temps"][r + 1] else "←"
+                    c.create_text(dx + lay["gap"] / 2, y0 + rh / 2, text=arrow,
+                                  fill="#ff8a3d", font=("Segoe UI", 16, "bold"))
+
+        # legend
+        lx = 40
+        for lab, col in [("free", GPU_COLORS[0]), ("running", GPU_COLORS[1]),
+                         ("throttled", GPU_COLORS[GPU_THROTTLED]),
+                         ("offline", GPU_COLORS[GPU_OFFLINE])]:
+            c.create_rectangle(lx, 14, lx + 14, 28, fill=col, outline="")
+            c.create_text(lx + 20, 21, text=lab, anchor="w", fill=TXT,
+                          font=("Segoe UI", 9))
+            lx += 100
+
+        override_txt = ("" if s.get("cooling_override") is None else
+                        f"  (voice override -> {s['cooling_levels_cfg'][s['cooling_override']]})")
+        c.create_text(560, 21, text=f"cooling idx {env.cooling_idx}{override_txt}",
+                      anchor="w", fill="#35c4ff", font=("Segoe UI", 10, "bold"))
+
+        vals = format_metrics(s, agent_name=self.agent_var.get(),
+                              episodes=self.episodes, successes=self.successes,
+                              hrl_meta=self._hrl_meta())
+        for key, (text, color) in vals.items():
+            self.metric[key].config(text=text, fg=color)
+
+    # ------------------------------------------------------- simulation loop
+    def toggle_pause(self) -> None:
+        self.running = not self.running
+
+    def reset_episode(self) -> None:
+        self.obs, self.info = self.bridge.reset()
+        self._reset_agents()
+        self.prev_throttled = set()
+        self.prev_tariff = None
+        self.snap = self.bridge.snapshot()
+        self.draw()
+
+    def single_step(self) -> None:
+        agent = self._current_agent()
+        action = agent.select_action(self.obs, self.info, explore=False)
+        prev_obs = self.obs
+        obs, reward, terminated, truncated, info = self.bridge.step(action)
+        update = getattr(agent, "update", None)
+        if callable(update):
+            try:
+                update(prev_obs, action, reward, obs, terminated, truncated, info)
+            except TypeError:      # agents with a narrower update signature
+                update(prev_obs, action, reward, obs, terminated, truncated)
+        self.obs, self.info = obs, info
+        self.snap = self.bridge.snapshot()
+        self._alerts()
+        if terminated or truncated:
+            self.episodes += 1
+            ok = int(info.get("jobs_dropped", 0)) == 0
+            self.successes += int(ok)
+            self.speak("Episode finished: " + ("success." if ok else "jobs were dropped."),
+                       urgent=True)
+            self.reset_episode()
+            return
+        self.draw()
+
+    def _alerts(self) -> None:
+        s = self.snap
+        thr = {r for r, t in enumerate(s["rack_temps"]) if t >= 83.0}
+        for r in thr - self.prev_throttled:
+            crit = s["rack_temps"][r] >= 95.0
+            self.speak(f"{'Critical! ' if crit else 'Warning. '}Rack {r} is "
+                       f"{'overheating' if crit else 'throttling'} at "
+                       f"{s['rack_temps'][r]:.0f} degrees",
+                       urgent=crit, key=f"thr{r}", cooldown=8)
+        self.prev_throttled = thr
+        if s["tariff"] != self.prev_tariff and self.prev_tariff is not None:
+            self.speak(f"{s['tariff']} electricity pricing", key="tariff", cooldown=3)
+        self.prev_tariff = s["tariff"]
+        for r, e in enumerate(s["cooling_efficiency"]):
+            if e < 1.0:
+                self.speak(f"Cooling fault detected on rack {r}", key=f"fault{r}",
+                           cooldown=30)
+
+    def _tick(self) -> None:
+        if self.running:
+            try:
+                self.single_step()
+            except Exception as e:      # keep the GUI alive on agent errors
+                self.running = False
+                self.log(f"agent error (paused): {e}")
+        self.after(int(self.speed.get()), self._tick)
+
+    # ------------------------------------------------------------ voice
+    def listen_once(self) -> None:
+        self.mic_btn.config(state="disabled", text="🎤 speak now...")
+
+        def work():
+            cmd, margin, silent = None, 0.0, False
+            try:
+                cmd, scores, margin = self.listener.listen(LISTEN_SECONDS)
+                silent = cmd is None and not scores
+            except Exception as e:
+                self.after(0, lambda: self.log(f"mic error: {e}"))
+            self.after(0, lambda: self._after_listen(cmd, margin, silent))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _after_listen(self, cmd, margin, silent=False) -> None:
+        self.mic_btn.config(state="normal", text=f"🎤 Listen ({LISTEN_SECONDS:g} s)")
+        if cmd:
+            self.heard.config(text=f"heard: {cmd}  (margin {margin:.2f})")
+            self.vc.handle(cmd)
+        else:
+            self.heard.config(
+                text="heard: nothing - speak louder / closer to the mic" if silent
+                else "heard: ? (not confident)")
+            self.speak("Sorry, I did not understand", urgent=True)
+
+
+def main() -> None:
+    App().mainloop()
+
+
+if __name__ == "__main__":
+    main()
