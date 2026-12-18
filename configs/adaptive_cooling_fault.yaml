@@ -1,0 +1,35 @@
+# Mirrors configs/adaptive.yaml exactly, apart from the fault severity: the scripted
+# cooling_failure has magnitude 0.55 instead of 0.8 (the 100% -> 45% cooling-fault
+# scenario from issue #4). magnitude is the share of cooling LOST, so rack 2 runs
+# at 45% cooling efficiency (1 - 0.55) during steps 300-419.
+# Adaptive environment (Bonus 4): day/night cycle, scripted + random events.
+seed: 0
+
+env:
+  n_racks: 4
+  gpus_per_rack: 8
+  per_rack_cooling: true
+  max_steps: 1440
+
+workload:
+  type: synthetic
+  arrival_rate: 0.5
+  mean_duration: 30
+
+adaptive:
+  day_night_amplitude: 6.0   # °C swing around thermal.ambient_temp
+  day_night_period: 1440
+  random_events: true
+  difficulty: 0.5            # 0 = calm .. 1 = harsh (curriculum knob)
+  events:                    # scripted events (on top of random ones)
+    - {type: cooling_failure, start: 300, duration: 120, magnitude: 0.55, target: 2}
+    - {type: load_spike,      start: 700, duration: 60,  magnitude: 2.0}
+    - {type: ambient_shift,   start: 900, duration: 200, magnitude: 6.0}
+    - {type: gpu_offline,     start: 1000, duration: 90, target: 5}
+
+# Optional time-of-use electricity tariff (off unless uncommented): energy
+# costs peak_multiplier x on steps where t % cycle_steps < peak_steps.
+# tariff:
+#   peak_multiplier: 2.2
+#   peak_steps: 40
+#   cycle_steps: 80
