@@ -1,0 +1,36 @@
+# F2 tabular benchmark: a small cluster and coarse state bins, so Q-Learning /
+# SARSA / Expected SARSA actually converge in a few hundred episodes.
+# The default config (4 racks x 8 GPUs, 4 temp x 4 load bins) has ~1M discrete
+# states -- correct for the environment, far too sparse for a tabular table.
+seed: 0
+
+env:
+  n_racks: 2
+  gpus_per_rack: 4
+  cooling_levels: [0.25, 0.5, 0.75, 1.0]
+  per_rack_cooling: false
+  placement: rack
+  max_steps: 360           # half a day at dt = 60 s
+  temp_bin_edges: [62.0, 78.0]
+  load_bin_edges: [1.0e-9, 0.5]
+  queue_bin_edges: [1, 4]
+
+thermal:
+  dt: 60.0
+  ambient_temp: 25.0
+  t_throttle: 83.0
+  t_max: 95.0
+
+reward:
+  energy: 1.0
+  throttle: 0.05
+  violation: 5.0
+  wait: 0.01
+  drop: 2.0
+  invalid: 0.1
+  complete: 0.1
+
+workload:
+  type: synthetic
+  arrival_rate: 0.2        # jobs per step; ~75% of the 8 GPUs stay busy
+  mean_duration: 30
