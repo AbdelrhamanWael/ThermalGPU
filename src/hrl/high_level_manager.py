@@ -1,12 +1,19 @@
 """High-level Semi-MDP manager for ThermalGPU hierarchical RL."""
 from __future__ import annotations
 
+from enum import IntEnum
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from src.interfaces.env_contract import OperatingMode, RenderState
+
+
+class OperatingMode(IntEnum):
+    """F4 option identifiers; kept local so F4 depends only on the frozen F1 API."""
+    ECO_POWER_CAP = 0
+    BALANCED_SLA = 1
+    MAX_THROUGHPUT = 2
 
 
 class HighLevelManager:
@@ -39,19 +46,19 @@ class HighLevelManager:
         self.total_updates = 0
 
     @classmethod
-    def discretize_macro_state(cls, telemetry: RenderState | dict[str, Any]) -> int:
-        """Map cluster telemetry (RenderState or env info dict) to [0, 17]."""
-        if isinstance(telemetry, RenderState):
-            rack_temps = telemetry.rack_temps
-            queue_len = telemetry.pending_queue_len
-            is_peak = bool(telemetry.tariff_is_peak)
+    def discretize_macro_state(cls, telemetry: dict[str, Any]) -> int:
+        """Map official ThermalGPUEnv info/telemetry to [0, 17]."""
+        rack_temps = telemetry.get("rack_temps")
+        if rack_temps is None:
+            rack_temps = [max(rack.get("temps", [24.0])) for rack in telemetry.get("racks", [])] or [24.0]
+        queue_len = int(telemetry.get("queue_len", telemetry.get("queue_length", 0)))
+        conditions = telemetry.get("conditions", {})
+        if "tariff_is_peak" in telemetry:
+            is_peak = bool(telemetry["tariff_is_peak"])
+        elif "tariff_multiplier" in telemetry:
+            is_peak = float(telemetry["tariff_multiplier"]) > 1.0
         else:
-            rack_temps = telemetry.get("rack_temps", [24.0])
-            queue_len = int(telemetry.get("queue_length", telemetry.get("pending_queue_len", 0)))
-            if "tariff_is_peak" in telemetry:
-                is_peak = bool(telemetry["tariff_is_peak"])
-            else:
-                is_peak = float(telemetry.get("tariff_multiplier", 1.0)) > 1.0
+            is_peak = bool(conditions.get("tariff_is_peak", False))
 
         max_temp = float(np.max(rack_temps))
         if max_temp < 65.0:

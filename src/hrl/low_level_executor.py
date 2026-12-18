@@ -6,11 +6,10 @@ from typing import Any
 
 import numpy as np
 
-from src.interfaces.agent_contract import BaseAgent
-from src.interfaces.env_contract import CoolingAction, OperatingMode, RenderState
+from src.hrl.high_level_manager import OperatingMode
 
 
-class LowLevelExecutor(BaseAgent):
+class LowLevelExecutor:
     """Subgoal-conditioned tabular Q-learning executor over (mode, state, action)."""
 
     NUM_MODES = len(OperatingMode)  # 3
@@ -54,7 +53,8 @@ class LowLevelExecutor(BaseAgent):
         mode: int | OperatingMode | None = None,
     ) -> int:
         """Select a valid primitive scheduler action strictly respecting action_mask."""
-        mask = np.asarray(action_mask, dtype=bool).reshape(self.NUM_ACTIONS)
+        mask = np.asarray(action_mask, dtype=bool).reshape(-1)
+        self.ensure_action_count(mask.size)
         valid_actions = np.flatnonzero(mask)
         if len(valid_actions) == 0:
             raise ValueError("action_mask contains no valid actions")
@@ -70,68 +70,65 @@ class LowLevelExecutor(BaseAgent):
 
     def select_cooling_action(
         self,
-        render_state: RenderState,
+        telemetry: dict[str, Any],
         mode: int | OperatingMode | None = None,
-    ) -> int:
-        """Return a CoolingAction (0..4) aligned with the active OperatingMode."""
+        env=None,
+    ) -> int | list[int]:
+        """Choose official F1 cooling-level indices from info/rack telemetry."""
         active_mode = self._resolve_mode(mode)
-        temps = np.asarray(render_state.rack_temps, dtype=float)
-        max_temp = float(np.max(temps))
-        zone_a_max = float(np.max(temps[:2]))
-        zone_b_max = float(np.max(temps[2:]))
+        racks = telemetry.get("racks", [])
+        temps = np.asarray(telemetry.get("rack_temps", [max(r.get("temps", [25.0])) for r in racks] or [25.0]), dtype=float)
+        n_levels = len(env.cfg.cooling_levels) if env is not None else 4
+        highest = n_levels - 1
 
-        # Thermal emergency override across all modes
-        if max_temp >= 88.0:
-            return int(CoolingAction.MAX_EMERGENCY)
+        def choose(temp: float) -> int:
+            # Thermal protection takes precedence over the selected objective.
+            if temp >= 88.0:
+                return highest
+            if active_mode == OperatingMode.ECO_POWER_CAP:
+                return 0 if temp < 72.0 else min(1, highest)
+            if active_mode == OperatingMode.BALANCED_SLA:
+                return 0 if temp < 60.0 else min(1, highest) if temp < 72.0 else highest
+            return min(1, highest) if temp < 65.0 else highest
 
-        if active_mode == OperatingMode.ECO_POWER_CAP:
-            if max_temp < 72.0:
-                return int(CoolingAction.ECO_UNIFORM)
-            return int(CoolingAction.BALANCED_UNIFORM)
+        if env is not None and env.cfg.per_rack_cooling:
+            per_rack = [choose(float(t)) for t in temps]
+            return per_rack
+        return choose(float(np.max(temps)))
 
-        if active_mode == OperatingMode.BALANCED_SLA:
-            if zone_a_max >= 72.0 and zone_a_max - zone_b_max >= 4.0:
-                return int(CoolingAction.BOOST_ZONE_A)
-            if zone_b_max >= 72.0 and zone_b_max - zone_a_max >= 4.0:
-                return int(CoolingAction.BOOST_ZONE_B)
-            if max_temp >= 65.0:
-                return int(CoolingAction.BALANCED_UNIFORM)
-            return int(CoolingAction.ECO_UNIFORM)
-
-        # OperatingMode.MAX_THROUGHPUT: proactive cooling to avoid throttling
-        if max_temp >= 82.0:
-            return int(CoolingAction.MAX_EMERGENCY)
-        if zone_a_max >= 70.0 and zone_a_max >= zone_b_max:
-            return int(CoolingAction.BOOST_ZONE_A)
-        if zone_b_max >= 70.0 and zone_b_max > zone_a_max:
-            return int(CoolingAction.BOOST_ZONE_B)
-        return int(CoolingAction.BALANCED_UNIFORM)
+    def ensure_action_count(self, count: int) -> None:
+        """Grow the scheduler head of the Q table for non-default F1 topologies."""
+        count = max(1, int(count))
+        if count <= self.q_table.shape[2]:
+            return
+        expanded = np.zeros((self.NUM_MODES, self.NUM_STATES, count), dtype=np.float64)
+        expanded[:, :, : self.q_table.shape[2]] = self.q_table
+        self.q_table = expanded
 
     def compute_intrinsic_reward(
         self,
         mode: int | OperatingMode,
         action: int,
         cooling_action: int | None = None,
-        render_state: RenderState | None = None,
         info: dict[str, Any] | None = None,
     ) -> float:
         """Lightweight subgoal-conditioned intrinsic reward shaping."""
         resolved_mode = OperatingMode(int(mode))
         shaping = 0.0
 
-        cooling_kw = float(info.get("cooling_power_kw", 0.0)) if info else 0.0
-        queue_len = int(info.get("queue_length", render_state.pending_queue_len if render_state else 0)) if info else (
-            render_state.pending_queue_len if render_state else 0
-        )
-        max_temp = float(np.max(info["rack_temps"])) if info and "rack_temps" in info else (
-            float(np.max(render_state.rack_temps)) if render_state else 24.0
-        )
+        info = info or {}
+        cooling_kw = float(info.get("cooling_power_kw", 0.0))
+        queue_len = int(info.get("queue_len", info.get("queue_length", 0)))
+        if "rack_temps" in info:
+            max_temp = float(np.max(info["rack_temps"]))
+        else:
+            max_temp = max((max(r.get("temps", [24.0])) for r in info.get("racks", [])), default=24.0)
 
         if resolved_mode == OperatingMode.ECO_POWER_CAP:
             # Reward energy conservation and eco cooling without stalling the queue
-            if cooling_action == int(CoolingAction.ECO_UNIFORM):
+            if cooling_action == 0:
                 shaping += 0.4
-            elif cooling_action == int(CoolingAction.MAX_EMERGENCY):
+            elif cooling_action is not None and cooling_action >= 3:
                 shaping -= 0.4
             shaping -= 0.05 * cooling_kw
             if queue_len >= 6 and int(action) == 4:
@@ -162,7 +159,6 @@ class LowLevelExecutor(BaseAgent):
         done: bool,
         next_action_mask: np.ndarray | None = None,
         mode: int | OperatingMode | None = None,
-        render_state: RenderState | None = None,
         info: dict[str, Any] | None = None,
         cooling_action: int | None = None,
     ) -> float:
@@ -174,14 +170,16 @@ class LowLevelExecutor(BaseAgent):
         s_next = int(next_state)
 
         intrinsic = self.compute_intrinsic_reward(
-            resolved_mode, a, cooling_action=cooling_action, render_state=render_state, info=info
+            resolved_mode, a, cooling_action=cooling_action, info=info
         )
         shaped_reward = float(reward) + intrinsic
 
         if done:
             max_next_q = 0.0
         elif next_action_mask is not None:
-            valid_next = np.flatnonzero(np.asarray(next_action_mask, dtype=bool).reshape(self.NUM_ACTIONS))
+            next_mask = np.asarray(next_action_mask, dtype=bool).reshape(-1)
+            self.ensure_action_count(next_mask.size)
+            valid_next = np.flatnonzero(next_mask)
             max_next_q = float(np.max(self.q_table[m, s_next, valid_next])) if len(valid_next) > 0 else 0.0
         else:
             max_next_q = float(np.max(self.q_table[m, s_next]))
@@ -205,9 +203,8 @@ class LowLevelExecutor(BaseAgent):
         target = Path(path)
         with target.open("rb") as f:
             loaded = np.load(f)
-        expected = (self.NUM_MODES, self.NUM_STATES, self.NUM_ACTIONS)
-        if loaded.shape != expected:
-            raise ValueError(f"Expected Q-table shape {expected}, got {loaded.shape}")
+        if loaded.ndim != 3 or loaded.shape[:2] != (self.NUM_MODES, self.NUM_STATES) or loaded.shape[2] < self.NUM_ACTIONS:
+            raise ValueError(f"Expected Q-table shape ({self.NUM_MODES}, {self.NUM_STATES}, >= {self.NUM_ACTIONS}), got {loaded.shape}")
         self.q_table = loaded.astype(np.float64, copy=True)
 
     def get_status_metadata(self) -> dict[str, Any]:

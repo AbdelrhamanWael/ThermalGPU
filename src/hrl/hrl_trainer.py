@@ -6,11 +6,11 @@ from typing import Any
 
 import numpy as np
 
-from src.env.thermal_env import ThermalEnv
 from src.hrl.high_level_manager import HighLevelManager
 from src.hrl.low_level_executor import LowLevelExecutor
 from src.hrl.semi_mdp_wrapper import SemiMDPWrapper
-from src.interfaces.env_contract import OperatingMode
+from src.env import EnvConfig, ThermalGPUEnv
+from src.hrl.high_level_manager import OperatingMode
 
 
 class HRLTrainer:
@@ -21,14 +21,14 @@ class HRLTrainer:
 
     def __init__(
         self,
-        env: ThermalEnv | None = None,
+        env: ThermalGPUEnv | None = None,
         manager: HighLevelManager | None = None,
         executor: LowLevelExecutor | None = None,
         gamma: float = 0.99,
         max_option_duration: int = 20,
         seed: int | None = 42,
     ) -> None:
-        self.env = env if env is not None else ThermalEnv(seed=seed)
+        self.env = env if env is not None else ThermalGPUEnv(EnvConfig())
         self.manager = manager if manager is not None else HighLevelManager(gamma=gamma, option_horizon=max_option_duration, seed=seed)
         self.executor = executor if executor is not None else LowLevelExecutor(gamma=gamma, seed=seed)
         self.gamma = float(gamma)
@@ -48,7 +48,7 @@ class HRLTrainer:
         base_seed = self.seed if seed is None else int(seed)
 
         episode_rewards: list[float] = []
-        episode_sla_rates: list[float] = []
+        episode_completed: list[int] = []
         episode_throttles: list[int] = []
         mode_counts = {mode.name: 0 for mode in OperatingMode}
 
@@ -86,8 +86,8 @@ class HRLTrainer:
                 info = next_info
 
             self.manager.decay_epsilon()
-            episode_rewards.append(float(info.get("total_reward", self.env.total_reward)))
-            episode_sla_rates.append(float(info.get("sla_success_rate", self.env.sla_success_rate)))
+            episode_rewards.append(float(info.get("hrl_total_reward", 0.0)))
+            episode_completed.append(int(info.get("jobs_completed", 0)))
             episode_throttles.append(ep_throttles)
 
         self.save_checkpoints(save_dir)
@@ -97,7 +97,7 @@ class HRLTrainer:
             "episodes": int(episodes),
             "episode_rewards": episode_rewards,
             "avg_reward": float(np.mean(episode_rewards)) if episode_rewards else 0.0,
-            "avg_sla_success_rate": float(np.mean(episode_sla_rates)) if episode_sla_rates else 0.0,
+            "avg_jobs_completed": float(np.mean(episode_completed)) if episode_completed else 0.0,
             "total_throttling_count": int(sum(episode_throttles)),
             "mode_usage_distribution": {k: v / total_options for k, v in mode_counts.items()},
         }
@@ -120,7 +120,7 @@ class HRLTrainer:
 
     def evaluate(
         self,
-        env: ThermalEnv | None = None,
+        env: ThermalGPUEnv | None = None,
         episodes: int = 10,
         seed: int = 42,
         max_option_duration: int | None = None,
@@ -140,7 +140,7 @@ class HRLTrainer:
 
 
 def evaluate_hrl(
-    env: ThermalEnv,
+    env: ThermalGPUEnv,
     episodes: int = 10,
     seed: int = 42,
     manager: HighLevelManager | None = None,
@@ -164,7 +164,7 @@ def evaluate_hrl(
 
     wrapper = SemiMDPWrapper(env, gamma=gamma)
     rewards: list[float] = []
-    sla_rates: list[float] = []
+    completed_jobs: list[int] = []
     total_throttles = 0
     mode_counts = {mode.name: 0 for mode in OperatingMode}
 
@@ -188,14 +188,14 @@ def evaluate_hrl(
             macro_state = eval_manager.discretize_macro_state(next_info)
             info = next_info
 
-        rewards.append(float(info.get("total_reward", env.total_reward)))
-        sla_rates.append(float(info.get("sla_success_rate", env.sla_success_rate)))
+        rewards.append(float(info.get("hrl_total_reward", 0.0)))
+        completed_jobs.append(int(info.get("jobs_completed", 0)))
 
     total_options = max(1, sum(mode_counts.values()))
     return {
         "episodes": int(episodes),
         "avg_reward": float(np.mean(rewards)) if rewards else 0.0,
-        "sla_success_rate": float(np.mean(sla_rates)) if sla_rates else 0.0,
+        "avg_jobs_completed": float(np.mean(completed_jobs)) if completed_jobs else 0.0,
         "throttling_count": int(total_throttles),
         "mode_usage_distribution": {k: v / total_options for k, v in mode_counts.items()},
     }
