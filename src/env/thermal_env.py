@@ -59,6 +59,13 @@ from .workload import Job, SyntheticWorkload, Workload
 SPIKE_JOB_ID_BASE = 1_000_000_000   # ids of jobs injected by load_spike events
 
 
+def _as_float(value, name: str) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a number, got {value!r}") from None
+
+
 @dataclass(frozen=True)
 class RewardWeights:
     energy: float = 1.0       # per kWh (IT + cooling)
@@ -191,6 +198,10 @@ class ThermalGPUEnv(gym.Env):
         self.jobs_preempted = 0
         self._spike_rate = 0.0
         self._next_spike_id = SPIKE_JOB_ID_BASE
+        # Drift set by inject_drift(); empty = no effect. Cleared on reset().
+        self._drift_efficiency: dict[int, float] = {}
+        self._drift_spike_rate = 0.0
+        self._drift_ambient_offset = 0.0
         self.conditions: dict = {}
         self._last_tariff = (1.0, False)        # (multiplier, peak) of the last step billed
         self.cooling_idx = [len(self.cfg.cooling_levels) - 1] * (
@@ -423,6 +434,111 @@ class ThermalGPUEnv(gym.Env):
             "next_tariff_multiplier": self.cfg.tariff.multiplier(self.t),
         }
 
+    def get_render_state(self) -> dict:
+        """``get_state_snapshot()`` plus extras for the GUI (F6). Read-only.
+
+        Extra keys: ``rack_gpu_grid`` (per rack, 1 = GPU free / 0 = busy or
+        out of service), ``rack_faults`` (rack has every GPU tripped
+        offline), ``zone_airflow`` (mean cooling level x efficiency of the
+        first and second half of the racks), ``tariff_is_peak``,
+        ``sla_success_rate`` (completed / arrived so far, 0.0 when none),
+        ``throttled_racks`` (racks with >= 1 throttled GPU),
+        ``active_hrl_mode`` (always None; set by an HRL wrapper) and
+        ``drift_active`` (an adaptive event is active at ``env.t``, or drift
+        injected with ``inject_drift`` is in force).
+
+        ``sla_success_rate`` is only a proxy: jobs finished / jobs arrived,
+        so queued and running jobs count against it. There are no deadlines.
+        """
+        state: dict = dict(self.get_state_snapshot())
+        racks = self.dc.racks
+        half = (len(racks) + 1) // 2
+        zones = (racks[:half], racks[half:])
+        arrived = len(self.completed) + len(self.queue) + len(self.running)
+        state.update({
+            "rack_gpu_grid": [[int(g.available) for g in r.gpus] for r in racks],
+            "rack_faults": [all(g.offline for g in r.gpus) for r in racks],
+            "zone_airflow": [
+                float(np.mean([r.cooling_level * r.cooling_efficiency for r in z])) if z else 0.0
+                for z in zones
+            ],
+            "sla_success_rate": len(self.completed) / arrived if arrived else 0.0,
+            "throttled_racks": sum(any(g.throttled for g in r.gpus) for r in racks),
+            "active_hrl_mode": None,
+            "drift_active": self.drift_injected or bool(
+                self.scheduler is not None and self.conditions.get("active_events")),
+        })
+        state.setdefault("tariff_is_peak", False)   # filled by the snapshot once a tariff exists
+        return state
+
+    @property
+    def drift_injected(self) -> bool:
+        """Drift from ``inject_drift`` is in force (non-neutral values only)."""
+        return (self._drift_ambient_offset != 0.0 or self._drift_spike_rate > 0.0
+                or any(e != 1.0 for e in self._drift_efficiency.values()))
+
+    DRIFT_KEYS = ("ambient_offset", "ambient_heatwave", "rack_fault",
+                  "cooling_efficiency", "load_spike_rate")
+    RACK_FAULT_EFFICIENCY = 0.45
+
+    def inject_drift(self, config: dict) -> None:
+        """Apply drift now (F5 experiments). Lasts until the next ``reset()``.
+
+        ``ambient_offset`` / ``ambient_heatwave``: room = configured ambient +
+        delta (via ``set_ambient``; not cumulative). ``rack_fault``: rack index
+        whose cooling efficiency becomes 0.45. ``cooling_efficiency``: float
+        for every rack, or one per rack. ``load_spike_rate``: extra jobs per
+        step, added to any adaptive load spike; spike jobs last 20 steps on
+        average (``AdaptiveConfig.spike_mean_duration``, its default when
+        ``cfg.adaptive`` is None). Efficiency values replace the
+        adaptive scheduler's for that rack. Unknown keys or bad values raise
+        ``ValueError`` and nothing is applied.
+        """
+        unknown = sorted(set(config) - set(self.DRIFT_KEYS))
+        if unknown:
+            raise ValueError(f"unknown drift key(s) {unknown}; allowed: {list(self.DRIFT_KEYS)}")
+        if "ambient_offset" in config and "ambient_heatwave" in config:
+            raise ValueError("give ambient_offset or ambient_heatwave, not both")
+        n = self.cfg.n_racks
+
+        delta = config.get("ambient_offset", config.get("ambient_heatwave"))
+        if delta is not None:
+            delta = _as_float(delta, "ambient offset")
+            if not math.isfinite(delta):
+                raise ValueError("ambient offset must be finite")
+
+        eff: dict[int, float] = {}
+        if "cooling_efficiency" in config:
+            ce = config["cooling_efficiency"]
+            vals = ([_as_float(ce, "cooling_efficiency")] * n if np.isscalar(ce)
+                    else [_as_float(v, "cooling_efficiency") for v in ce])
+            if len(vals) != n:
+                raise ValueError(f"cooling_efficiency needs 1 or {n} values, got {len(vals)}")
+            if any(not 0.0 <= v <= 1.0 for v in vals):
+                raise ValueError("cooling_efficiency values must be in [0, 1]")
+            eff.update(enumerate(vals))
+        if "rack_fault" in config:
+            rack = config["rack_fault"]
+            if isinstance(rack, bool) or not isinstance(rack, (int, np.integer)) \
+                    or not 0 <= rack < n:
+                raise ValueError(f"rack_fault must be a rack index in [0, {n})")
+            eff[int(rack)] = self.RACK_FAULT_EFFICIENCY
+
+        spike = None
+        if "load_spike_rate" in config:
+            spike = _as_float(config["load_spike_rate"], "load_spike_rate")
+            if not (math.isfinite(spike) and spike >= 0):
+                raise ValueError("load_spike_rate must be finite and >= 0")
+
+        self._drift_efficiency.update(eff)
+        if spike is not None:
+            self._drift_spike_rate = spike
+        if delta is not None:
+            self._drift_ambient_offset = delta
+            self.set_ambient(self.cfg.thermal.ambient_temp + delta)  # re-applies conditions
+        else:
+            self._apply_conditions()
+
     # -------------------------------------------------------- adaptive events
     def _requeue(self, gid: int) -> Job:
         job = self.running.pop(gid)
@@ -434,15 +550,22 @@ class ThermalGPUEnv(gym.Env):
     def _apply_conditions(self) -> None:
         if self.scheduler is None:
             self.dc.ambient_temp = self.base_ambient
+            for r, eff in self._drift_efficiency.items():
+                self.dc.racks[r].cooling_efficiency = eff
+            self._spike_rate = self._drift_spike_rate
             self.conditions = {
                 "ambient_temp": self.dc.ambient_temp,
                 "cooling_efficiency": [r.cooling_efficiency for r in self.dc.racks],
                 "maintenance_gpus": [],
-                "load_spike_rate": 0.0,
+                "load_spike_rate": self._spike_rate,
                 "active_events": [],
             }
             return
         c = self.scheduler.conditions(self.t, self.base_ambient)
+        if self._drift_efficiency or self._drift_spike_rate:
+            for r, eff in self._drift_efficiency.items():
+                c.cooling_efficiency[r] = eff
+            c.load_spike_rate += self._drift_spike_rate
         self.dc.ambient_temp = c.ambient_temp
         for rack, eff in zip(self.dc.racks, c.cooling_efficiency):
             rack.cooling_efficiency = eff
@@ -462,7 +585,7 @@ class ThermalGPUEnv(gym.Env):
         self.queue.extend(self.workload.arrivals(self.t))
         if self._spike_rate > 0:
             rng = self.np_random
-            mean = self.cfg.adaptive.spike_mean_duration
+            mean = (self.cfg.adaptive or AdaptiveConfig()).spike_mean_duration
             for _ in range(int(rng.poisson(self._spike_rate))):
                 dur = max(1, int(rng.geometric(1.0 / max(1.0, mean))))
                 self.queue.append(Job(self._next_spike_id, self.t, dur,

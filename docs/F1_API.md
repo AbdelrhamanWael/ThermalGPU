@@ -181,6 +181,41 @@ Every key that is also in `info` holds the same value as the `info` from the
 last `reset()`/`step()`, power and `sla_violations` included (last step,
 not instantaneous).
 
+### `get_render_state()` (GUI)
+
+`env.get_render_state()` is `get_state_snapshot()` plus a few ready-to-draw
+values. Read-only, like the snapshot:
+
+| Key | Value |
+|---|---|
+| `rack_gpu_grid` | per rack, one 0/1 per GPU: 1 = free, 0 = busy, offline or in maintenance |
+| `rack_faults` | per rack, `True` when every GPU in it has tripped offline |
+| `zone_airflow` | two floats: mean `cooling_level × cooling_efficiency` of the first and second half of the racks |
+| `tariff_is_peak` | `False` (no tariff yet) |
+| `sla_success_rate` | **a proxy, not a real SLA metric**: completed / arrived jobs so far (0.0 when none have arrived). Queued and running jobs count against it, and jobs have no deadlines. |
+| `throttled_racks` | racks with at least one throttled GPU |
+| `active_hrl_mode` | always `None` here; an HRL wrapper can fill it in |
+| `drift_active` | an adaptive event is active at `env.t`, or drift injected with `inject_drift` is in force (a non-zero ambient offset, an efficiency below 1, or a spike rate above 0) |
+
+### `inject_drift(config)` (drift experiments)
+
+Applies drift immediately; it lasts until the next `reset()`. Unknown keys
+or bad values raise `ValueError` and nothing is applied.
+
+| Key | Effect |
+|---|---|
+| `ambient_offset` (or `ambient_heatwave`) | room = configured `thermal.ambient_temp` + delta, via `set_ambient`. Not cumulative: injecting +5 twice gives +5. Adaptive day/night and `ambient_shift` still add on top. |
+| `rack_fault` | rack index; its cooling efficiency becomes 0.45 |
+| `cooling_efficiency` | one float for every rack, or one per rack (0–1) |
+| `load_spike_rate` | extra jobs per step, added to any adaptive `load_spike`. Spike jobs last 20 steps on average (`AdaptiveConfig.spike_mean_duration`; this default is used when `cfg.adaptive` is None). |
+
+```python
+env.inject_drift({"ambient_offset": 8.0, "rack_fault": 2})
+```
+
+Injected efficiencies replace the adaptive scheduler's value for that rack.
+Without any call to `inject_drift`, the env behaves exactly as before.
+
 ### Contracts (`src/interfaces/`)
 
 `ThermalEnvContract` (env_contract.py) is a runtime-checkable Protocol that
@@ -197,8 +232,8 @@ agents implement (`select_action`, `update`, `save`, `load`,
 | F2 Tabular RL | `discrete_state_index()`, `n_discrete_states`, `flat_to_action()`, `src.baselines` |
 | F3 MARL | `per_rack_cooling: true`, `env.rack_view(rack_id)`, `info["racks"]` |
 | F4 HRL | `env.apply_cooling(idx)` and `env.place_job(target)` can be called separately, then `env.advance()`. `step()` is just those three calls. |
-| F5 Online RL / drift | `env.set_ambient(T)`, `info["conditions"]`, the `adaptive:` config. Cooling efficiency is deliberately hidden from the observation, so agents must detect a failure from temperatures. |
-| F6 GUI | `env.get_state_snapshot()` for a ready-made state dict, or `env.dc` (racks and GPUs with live temperatures) for anything else; `StepLogger` CSV, `info["racks"]` |
+| F5 Online RL / drift | `env.inject_drift({...})`, `env.set_ambient(T)`, `info["conditions"]`, the `adaptive:` config. Cooling efficiency is deliberately hidden from the observation, so agents must detect a failure from temperatures. |
+| F6 GUI | `env.get_render_state()` or `env.get_state_snapshot()` for a ready-made state dict, or `env.dc` (racks and GPUs with live temperatures) for anything else; `StepLogger` CSV, `info["racks"]` |
 
 ## Physics (src/env/physics_model.py)
 
