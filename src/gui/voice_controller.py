@@ -38,6 +38,11 @@ class VoiceController:
         n_levels = len(self.app.bridge.env.cfg.cooling_levels)
         idx = max(0, min(int(level_index), n_levels - 1))
         self.app.bridge.start_cooling_override(idx, steps=self.OVERRIDE_STEPS)
+        # The override is applied on the next simulation step. Refresh the
+        # view now so the pending level is visible even while the sim is paused.
+        refresh = getattr(self.app, "refresh_view", None)
+        if callable(refresh):
+            refresh()
 
     def handle(self, cmd: str) -> None:
         app = self.app
@@ -61,9 +66,13 @@ class VoiceController:
         elif cmd == "status":
             t = snap["rack_temps"]
             hot = max(range(len(t)), key=lambda r: t[r])
+            n_throttled = sum(
+                any(g.throttled for g in rack.gpus)
+                for rack in bridge.env.dc.racks
+            )
             app.speak(STATUS_TEMPLATE.format(
                 step=snap["step"], hot_rack=hot, hot_t=t[hot],
-                n_throttled=sum(x >= 83.0 for x in t),
+                n_throttled=n_throttled,
                 queue=snap["queue_len"],
                 cool=("none" if snap.get("cooling_override") is None
                       else snap["cooling_levels_cfg"][snap["cooling_override"]])),

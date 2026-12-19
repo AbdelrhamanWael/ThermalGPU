@@ -11,6 +11,7 @@ Run:  python app.py        (from the repository root)
 from __future__ import annotations
 
 import threading
+import time
 import tkinter as tk
 from tkinter import ttk
 from typing import Any, Mapping, Optional
@@ -26,7 +27,7 @@ from src.voice import COMMANDS, DEFAULT_MODEL_PATH
 
 BG, PANEL, TXT = "#12151c", "#1c212b", "#e6e9ef"
 LISTEN_SECONDS = 3.0
-THROTTLE_ALERT_REPEAT_STEPS = 50
+THERMAL_ALERT_COOLDOWN_SECONDS = 30.0
 
 
 class App(tk.Tk):
@@ -48,20 +49,26 @@ class App(tk.Tk):
         try:
             from src.voice import VoiceListener
             if VoiceListener.available(voice_model):
+                # VoiceListener prints the resolved checkpoint path. The default
+                # is models/voice_hmm_v3.pkl (DEFAULT_MODEL_PATH), not v2.
                 self.listener = VoiceListener(voice_model)
         except Exception as e:  # pragma: no cover - hardware dependent
             print(f"[voice recognizer not loaded: {e}]  -> use the command buttons")
         self.running = False
+        self.listening = False
+        self._tick_after_id: Optional[str] = None
         self.episodes = self.successes = 0
-        self.prev_throttled: set[int] = set()
-        self.last_throttle_alert_step: dict[int, int] = {}
+        self.prev_thermal_alert_racks: set[int] = set()
+        self.prev_cooling_faults: set[int] = set()
+        self.last_thermal_alert_time: dict[int, float] = {}
+        self.pending_thermal_alert_racks: set[int] = set()
         self.prev_tariff = None
         self.obs, self.info = self.bridge.reset(seed=seed)
         self._reset_agents()
         self.snap = self.bridge.snapshot()
         self._build()
         self.draw()
-        self.after(100, self._tick)
+        self._schedule_tick(100)
 
     # ------------------------------------------------------------ plumbing
     @staticmethod
@@ -118,8 +125,12 @@ class App(tk.Tk):
                         ("Reset", self.reset_episode)]:
             ttk.Button(ctl, text=txt, command=fn).pack(side="left", padx=3)
         tk.Label(ctl, text="Speed:", bg=BG, fg=TXT).pack(side="left", padx=(14, 2))
+        self.speed_display = tk.Label(ctl, text="150 ms/tick",
+                                      bg=BG, fg="#8a93a6", width=13, anchor="w")
+        self.speed_display.pack(side="left", padx=(2, 0))
         self.speed = tk.Scale(ctl, from_=20, to=600, orient="horizontal", length=120,
-                              bg=BG, fg=TXT, highlightthickness=0, showvalue=False)
+                              bg=BG, fg=TXT, highlightthickness=0, showvalue=False,
+                              command=self._speed_changed)
         self.speed.set(150)
         self.speed.pack(side="left")
         self.decision_lbl = tk.Label(ctl, text="", bg=BG, fg="#35c4ff",
@@ -153,9 +164,12 @@ class App(tk.Tk):
         self.logbox.insert("end", msg + "\n")
         self.logbox.see("end")
 
-    def speak(self, text: str, **kw) -> None:
-        self.speaker.say(text, **kw)
-        self.log("🔊 " + text)
+    def speak(self, text: str, *, thermal: bool = False, **kw) -> bool:
+        accepted = (self.speaker.say_thermal(text) if thermal
+                    else self.speaker.say(text, **kw))
+        if accepted:
+            self.log("🔊 " + text)
+        return accepted
 
     # ------------------------------------------------------------ drawing
     def draw(self) -> None:
@@ -247,17 +261,43 @@ class App(tk.Tk):
                               hrl_meta=self._hrl_meta())
         for key, (text, color) in vals.items():
             self.metric[key].config(text=text, fg=color)
+        self._update_decision_panel()
 
     # ------------------------------------------------------- simulation loop
     def toggle_pause(self) -> None:
         self.running = not self.running
 
-    def reset_episode(self) -> None:
+    def _schedule_tick(self, delay: Optional[int] = None) -> None:
+        """Maintain exactly one timer in the run loop."""
+        if self._tick_after_id is None:
+            interval = max(1, int(self.speed.get())) if delay is None else max(1, int(delay))
+            self._tick_after_id = self.after(interval, self._tick)
+
+    def _speed_changed(self, value=None) -> None:
+        """Show the selected speed and reschedule the sole pending timer."""
+        selected = self.speed.get() if value is None else float(value)
+        interval = max(20, min(600, int(selected)))
+        self.speed_display.config(text=f"{interval} ms/tick")
+        if self._tick_after_id is not None:
+            self.after_cancel(self._tick_after_id)
+            self._tick_after_id = None
+            self._schedule_tick(interval)
+
+    def reset_episode(self, *, reset_metrics: bool = True) -> None:
         self.obs, self.info = self.bridge.reset()
         self._reset_agents()
-        self.prev_throttled = set()
-        self.last_throttle_alert_step.clear()
+        if reset_metrics:
+            self.episodes = self.successes = 0
+        self.prev_thermal_alert_racks = set()
+        self.prev_cooling_faults = set()
+        self.last_thermal_alert_time.clear()
+        self.pending_thermal_alert_racks.clear()
         self.prev_tariff = None
+        self.snap = self.bridge.snapshot()
+        self.draw()
+
+    def refresh_view(self) -> None:
+        """Refresh telemetry after an out-of-band GUI command."""
         self.snap = self.bridge.snapshot()
         self.draw()
 
@@ -274,6 +314,23 @@ class App(tk.Tk):
             return f"members: {acts}{wtxt}"
         except Exception:
             return ""
+
+    def _update_decision_panel(self) -> None:
+        """Show current ensemble suggestions or the selected HRL option."""
+        agent = self._current_agent()
+        detail = self._member_detail(agent)
+        if detail:
+            text = detail
+        else:
+            get_meta = getattr(agent, "get_status_metadata", None)
+            if callable(get_meta):
+                meta = get_meta() or {}
+                mode = meta.get("active_hrl_mode")
+                remaining = meta.get("steps_remaining_in_option")
+                text = (f"HRL Mode: {mode} ({remaining})" if mode else "HRL Mode: idle")
+            else:
+                text = f"Agent: {self.agent_var.get()}"
+        self.decision_lbl.config(text=text)
 
     def single_step(self) -> None:
         agent = self._current_agent()
@@ -297,51 +354,93 @@ class App(tk.Tk):
             self.episodes += 1
             ok = int(info.get("jobs_dropped", 0)) == 0
             self.successes += int(ok)
-            self.speak("Episode finished: " + ("success." if ok else "jobs were dropped."),
-                       urgent=True)
-            self.reset_episode()
+            self.log("Episode finished: " + ("success." if ok else "jobs were dropped."))
+            # Preserve the aggregate success counters across automatic episodes.
+            self.reset_episode(reset_metrics=False)
             return
         self.draw()
 
     def _alerts(self) -> None:
         s = self.snap
-        thr = {r for r, t in enumerate(s["rack_temps"]) if t >= 83.0}
-        step = int(s.get("step", 0))
-        for r in sorted(thr):
-            last_alert = self.last_throttle_alert_step.get(r)
-            is_new = r not in self.prev_throttled
-            repeat_due = (last_alert is None
-                          or step - last_alert >= THROTTLE_ALERT_REPEAT_STEPS)
-            if not is_new and not repeat_due:
+        racks = self.bridge.env.dc.racks
+        thermal_events = set()
+        thermal_trips = set()
+        for r, rack in enumerate(racks):
+            tripped = any(g.offline and not g.maintenance for g in rack.gpus)
+            throttled = any(g.throttled for g in rack.gpus)
+            if throttled or tripped:
+                thermal_events.add(r)
+            if tripped:
+                thermal_trips.add(r)
+        now = time.monotonic()
+        alerts = []
+        for r in sorted(thermal_events):
+            last_alert = self.last_thermal_alert_time.get(r)
+            is_new = r not in self.prev_thermal_alert_racks
+            cooldown_done = (last_alert is None
+                             or now - last_alert >= THERMAL_ALERT_COOLDOWN_SECONDS)
+            should_alert = (is_new or r in self.pending_thermal_alert_racks
+                            or (last_alert is not None and cooldown_done))
+            if not should_alert:
                 continue
-            crit = s["rack_temps"][r] >= 95.0
-            self.speak(f"{'Critical! ' if crit else 'Warning. '}Rack {r} is "
-                       f"{'overheating' if crit else 'throttling'} at "
-                       f"{s['rack_temps'][r]:.0f} degrees",
-                       urgent=crit)
-            self.last_throttle_alert_step[r] = step
-        for r in set(self.last_throttle_alert_step) - thr:
-            self.last_throttle_alert_step.pop(r, None)
-        self.prev_throttled = thr
+            if not cooldown_done:
+                self.pending_thermal_alert_racks.add(r)
+                continue
+            temperature = s["rack_temps"][r]
+            crit = r in thermal_trips
+            if crit:
+                message = (f"Critical! Rack {r} is offline after a thermal trip "
+                           f"at {temperature:.0f} degrees")
+            else:
+                message = f"Warning. Rack {r} is throttling at {temperature:.0f} degrees"
+            alerts.append((r, message))
+        self.pending_thermal_alert_racks.difference_update(
+            self.pending_thermal_alert_racks - thermal_events
+        )
+        if alerts:
+            if self.listening:
+                self.pending_thermal_alert_racks.update(r for r, _ in alerts)
+            else:
+                accepted = self.speak(" ".join(message for _, message in alerts), thermal=True)
+                if accepted:
+                    for r, _ in alerts:
+                        self.last_thermal_alert_time[r] = now
+                        self.pending_thermal_alert_racks.discard(r)
+                else:
+                    self.pending_thermal_alert_racks.update(r for r, _ in alerts)
+        self.prev_thermal_alert_racks = thermal_events
+
+        # Tariff and cooling-fault changes remain visible in the GUI log, but
+        # do not speak automatically: spoken output is reserved for thermal
+        # safety events and explicit voice commands.
         if s["tariff"] != self.prev_tariff and self.prev_tariff is not None:
-            self.speak(f"{s['tariff']} electricity pricing", key="tariff", cooldown=3)
+            self.log(f"{s['tariff']} electricity pricing")
         self.prev_tariff = s["tariff"]
-        for r, e in enumerate(s["cooling_efficiency"]):
-            if e < 1.0:
-                self.speak(f"Cooling fault detected on rack {r}", key=f"fault{r}",
-                           cooldown=30)
+        cooling_faults = {r for r, e in enumerate(s["cooling_efficiency"]) if e < 1.0}
+        for r in sorted(cooling_faults - self.prev_cooling_faults):
+            self.log(f"Cooling fault detected on rack {r}")
+        self.prev_cooling_faults = cooling_faults
 
     def _tick(self) -> None:
+        # The timer that invoked us has already fired; callbacks below may
+        # safely schedule exactly one successor.
+        self._tick_after_id = None
         if self.running:
             try:
                 self.single_step()
             except Exception as e:      # keep the GUI alive on agent errors
                 self.running = False
                 self.log(f"agent error (paused): {e}")
-        self.after(int(self.speed.get()), self._tick)
+        self._schedule_tick()
 
     # ------------------------------------------------------------ voice
     def listen_once(self) -> None:
+        if self.listening:
+            return
+        self.listening = True
+        self.pending_thermal_alert_racks.update(self.prev_thermal_alert_racks)
+        # Stop current TTS and flush queued speech before microphone capture.
+        self.speaker.suspend_for_listening()
         self.mic_btn.config(state="disabled", text="🎤 speak now...")
 
         def work():
@@ -350,12 +449,14 @@ class App(tk.Tk):
                 cmd, scores, margin = self.listener.listen(LISTEN_SECONDS)
                 silent = cmd is None and not scores
             except Exception as e:
-                self.after(0, lambda: self.log(f"mic error: {e}"))
+                self.after(0, lambda e=e: self.log(f"mic error: {e}"))
             self.after(0, lambda: self._after_listen(cmd, margin, silent))
 
         threading.Thread(target=work, daemon=True).start()
 
     def _after_listen(self, cmd, margin, silent=False) -> None:
+        self.listening = False
+        self.speaker.resume_after_listening()
         self.mic_btn.config(state="normal", text=f"🎤 Listen ({LISTEN_SECONDS:g} s)")
         if cmd:
             self.heard.config(text=f"heard: {cmd}  (margin {margin:.2f})")
@@ -364,7 +465,10 @@ class App(tk.Tk):
             self.heard.config(
                 text="heard: nothing - speak louder / closer to the mic" if silent
                 else "heard: ? (not confident)")
-            self.speak("Sorry, I did not understand", urgent=True)
+            self.log("Voice command was not recognized confidently")
+        # Recheck after command feedback is queued so it speaks before any
+        # deferred background thermal reminder.
+        self._alerts()
 
 
 def main() -> None:
