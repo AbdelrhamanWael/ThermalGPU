@@ -300,6 +300,32 @@ class HRLAgent:
         return meta
 
 
+#: Saved F2 checkpoints (``scripts/train_f2_checkpoints.py``). Ensembles wrap
+#: the same tabular instances, so loading these also trains both ensembles.
+F2_CHECKPOINTS = {
+    "q_learning": "f2_q_learning.pkl",
+    "sarsa": "f2_sarsa.pkl",
+    "expected_sarsa": "f2_expected_sarsa.pkl",
+}
+
+
+def load_f2_checkpoints(agents: dict, model_dir: str | Path = "models") -> list:
+    """Load saved F2 tabular checkpoints into ``agents`` in place.
+
+    Returns the names that were loaded. Missing files are skipped so the GUI
+    still runs (untrained) before the checkpoints are produced.
+    """
+    directory = Path(model_dir)
+    loaded = []
+    for key, filename in F2_CHECKPOINTS.items():
+        agent = agents.get(key)
+        path = directory / filename
+        if agent is not None and path.exists():
+            agent.load(path)
+            loaded.append(key)
+    return loaded
+
+
 # ------------------------------------------------------------------ registry
 def build_agent_registry(env: ThermalGPUEnv, *, model_dir: str | Path = "models",
                          seed: int = 0, include_f1_baselines: bool = True,
@@ -318,7 +344,9 @@ def build_agent_registry(env: ThermalGPUEnv, *, model_dir: str | Path = "models"
         for name, policy_cls in BASELINES.items():
             agents[f"F1 {name}"] = as_agent(policy_cls(), env)
     if include_f2:
-        agents.update(build_agents(env, seed=seed))
+        f2_agents = build_agents(env, seed=seed)
+        load_f2_checkpoints(f2_agents, model_dir)
+        agents.update(f2_agents)
     if include_f4:
         agents["F4 HRL (Semi-MDP)"] = HRLAgent(env, model_dir=model_dir, seed=seed + 1)
     return agents
