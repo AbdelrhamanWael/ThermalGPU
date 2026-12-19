@@ -26,6 +26,7 @@ from src.voice import COMMANDS, DEFAULT_MODEL_PATH
 
 BG, PANEL, TXT = "#12151c", "#1c212b", "#e6e9ef"
 LISTEN_SECONDS = 3.0
+THROTTLE_ALERT_REPEAT_STEPS = 50
 
 
 class App(tk.Tk):
@@ -53,6 +54,7 @@ class App(tk.Tk):
         self.running = False
         self.episodes = self.successes = 0
         self.prev_throttled: set[int] = set()
+        self.last_throttle_alert_step: dict[int, int] = {}
         self.prev_tariff = None
         self.obs, self.info = self.bridge.reset(seed=seed)
         self._reset_agents()
@@ -120,6 +122,9 @@ class App(tk.Tk):
                               bg=BG, fg=TXT, highlightthickness=0, showvalue=False)
         self.speed.set(150)
         self.speed.pack(side="left")
+        self.decision_lbl = tk.Label(ctl, text="", bg=BG, fg="#35c4ff",
+                                     font=("Consolas", 9))
+        self.decision_lbl.pack(side="left", padx=14)
         self.mute = tk.BooleanVar(value=False)
         tk.Checkbutton(ctl, text="Mute voice", variable=self.mute, bg=BG, fg=TXT,
                        selectcolor=BG,
@@ -251,13 +256,32 @@ class App(tk.Tk):
         self.obs, self.info = self.bridge.reset()
         self._reset_agents()
         self.prev_throttled = set()
+        self.last_throttle_alert_step.clear()
         self.prev_tariff = None
         self.snap = self.bridge.snapshot()
         self.draw()
 
+    def _member_detail(self, agent) -> str:
+        """Live Decision Panel: ensemble members' greedy suggestions."""
+        member_fn = getattr(agent, "member_actions", None)
+        if not callable(member_fn):
+            return ""
+        try:
+            flats = [int(f) for f in member_fn(self.obs, self.info)]
+            acts = [agent.flat_action(f).tolist() for f in flats]
+            weights = getattr(agent, "weights", None)
+            wtxt = "" if weights is None else f" w={weights}"
+            return f"members: {acts}{wtxt}"
+        except Exception:
+            return ""
+
     def single_step(self) -> None:
         agent = self._current_agent()
         action = agent.select_action(self.obs, self.info, explore=False)
+        try:
+            self.decision_lbl.config(text=self._member_detail(agent))
+        except Exception:
+            pass
         prev_obs = self.obs
         obs, reward, terminated, truncated, info = self.bridge.step(action)
         update = getattr(agent, "update", None)
@@ -282,12 +306,22 @@ class App(tk.Tk):
     def _alerts(self) -> None:
         s = self.snap
         thr = {r for r, t in enumerate(s["rack_temps"]) if t >= 83.0}
-        for r in thr - self.prev_throttled:
+        step = int(s.get("step", 0))
+        for r in sorted(thr):
+            last_alert = self.last_throttle_alert_step.get(r)
+            is_new = r not in self.prev_throttled
+            repeat_due = (last_alert is None
+                          or step - last_alert >= THROTTLE_ALERT_REPEAT_STEPS)
+            if not is_new and not repeat_due:
+                continue
             crit = s["rack_temps"][r] >= 95.0
             self.speak(f"{'Critical! ' if crit else 'Warning. '}Rack {r} is "
                        f"{'overheating' if crit else 'throttling'} at "
                        f"{s['rack_temps'][r]:.0f} degrees",
-                       urgent=crit, key=f"thr{r}", cooldown=8)
+                       urgent=crit)
+            self.last_throttle_alert_step[r] = step
+        for r in set(self.last_throttle_alert_step) - thr:
+            self.last_throttle_alert_step.pop(r, None)
         self.prev_throttled = thr
         if s["tariff"] != self.prev_tariff and self.prev_tariff is not None:
             self.speak(f"{s['tariff']} electricity pricing", key="tariff", cooldown=3)

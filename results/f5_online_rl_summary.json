@@ -1,0 +1,780 @@
+{
+  "config": {
+    "env_config": "configs/f2_benchmark.yaml",
+    "scenario": "combined",
+    "drift": null,
+    "seeds": [
+      0,
+      1,
+      2
+    ],
+    "algorithm": "q_learning",
+    "pretrain_episodes": 200,
+    "deploy_episodes": 30,
+    "drift_episode": 6,
+    "drift_step": 120,
+    "arms": [
+      "frozen",
+      "online_static",
+      "online_drift"
+    ],
+    "adaptation": {
+      "base_epsilon": 0.05,
+      "boost_epsilon": 0.3,
+      "base_alpha": 0.1,
+      "boost_alpha": 0.3,
+      "boost_half_life": 1000,
+      "adapt_alpha": true
+    },
+    "monitor": {
+      "detector": "page_hinkley",
+      "block_size": 10,
+      "warmup_steps": 30,
+      "reference_blocks": 90,
+      "delta": 2.0,
+      "threshold": 20.0,
+      "cooldown_steps": 1000
+    },
+    "recovery_fracs": [
+      0.05,
+      0.1,
+      0.9
+    ],
+    "recovery_window": 3,
+    "pre_window": 5,
+    "final_window": 5,
+    "reference_window": 3,
+    "rolling_window": 360,
+    "out_dir": "results",
+    "name": "f5_online_rl",
+    "plot": true,
+    "verbose": true
+  },
+  "drift": {
+    "scenario": "combined",
+    "components": [
+      "rack_fault",
+      "heatwave",
+      "workload_shift"
+    ],
+    "rack": 1,
+    "cooling_efficiency": 0.45,
+    "ambient_delta": 8.0,
+    "heavy_job_rate": 0.05,
+    "gpus_per_heavy_job": 4
+  },
+  "summary": {
+    "frozen": {
+      "pre_drift_reward": {
+        "mean": -16.116188046827954,
+        "std": 2.329495897420485,
+        "ci95": 2.6360727635656183,
+        "n": 3
+      },
+      "post_drift_reward": {
+        "mean": -195.63173038514864,
+        "std": 5.398512849000794,
+        "ci95": 6.1089923793247545,
+        "n": 3
+      },
+      "final_post_drift_reward": {
+        "mean": -194.23815084423782,
+        "std": 9.52053649349637,
+        "ci95": 10.77350124240558,
+        "n": 3
+      },
+      "initial_post_drift_reward": {
+        "mean": -193.96454473163791,
+        "std": 40.602410828752504,
+        "ci95": 45.94595313058695,
+        "n": 3
+      },
+      "drift_episode_return": {
+        "mean": -115.18976492922093,
+        "std": 27.025819465059417,
+        "ci95": 30.582593720715675,
+        "n": 3
+      },
+      "reward_drop": {
+        "mean": 177.84835668480994,
+        "std": 39.5665355020976,
+        "ci95": 44.77374984915239,
+        "n": 3
+      },
+      "cumulative_regret": {
+        "mean": 4128.857473781375,
+        "std": 132.62056349809217,
+        "ci95": 150.0742953499786,
+        "n": 3
+      },
+      "baseline_post_drift_reward": {
+        "mean": -193.96454473163791,
+        "std": 40.602410828752504,
+        "ci95": 45.94595313058695,
+        "n": 3
+      },
+      "improvement_over_frozen": {
+        "mean": 0.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovered_5": {
+        "mean": 0.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovery_time_steps_5": {
+        "mean": 8520.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovery_time_episodes_5": {
+        "mean": 23.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovered_10": {
+        "mean": 0.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovery_time_steps_10": {
+        "mean": 8520.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovery_time_episodes_10": {
+        "mean": 23.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovered_90": {
+        "mean": 0.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovery_time_steps_90": {
+        "mean": 8520.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovery_time_episodes_90": {
+        "mean": 23.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "sla_completion_pre": {
+        "mean": 1.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "sla_violations_pre": {
+        "mean": 0.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "throttle_gpu_steps_pre": {
+        "mean": 29.833333333333332,
+        "std": 9.807876653203,
+        "ci95": 11.09865724277458,
+        "n": 3
+      },
+      "throttle_events_pre": {
+        "mean": 21.277777777777775,
+        "std": 9.2170333461317,
+        "ci95": 10.430055099697034,
+        "n": 3
+      },
+      "final_queue_pre": {
+        "mean": 1.222222222222222,
+        "std": 0.693888666488711,
+        "ci95": 0.7852089444343799,
+        "n": 3
+      },
+      "jobs_completed_pre": {
+        "mean": 64.27777777777779,
+        "std": 3.6679290756097935,
+        "ci95": 4.150652484776669,
+        "n": 3
+      },
+      "sla_completion_post": {
+        "mean": 1.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "sla_violations_post": {
+        "mean": 0.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "throttle_gpu_steps_post": {
+        "mean": 1547.6811594202898,
+        "std": 18.478329070632814,
+        "ci95": 20.910197795684514,
+        "n": 3
+      },
+      "throttle_events_post": {
+        "mean": 1.6811594202898552,
+        "std": 0.26207451188442216,
+        "ci95": 0.2965652283690534,
+        "n": 3
+      },
+      "final_queue_post": {
+        "mean": 61.869565217391305,
+        "std": 1.7537429591390183,
+        "ci95": 1.9845469803147135,
+        "n": 3
+      },
+      "jobs_completed_post": {
+        "mean": 77.37681159420289,
+        "std": 1.2082993824402715,
+        "ci95": 1.3673194684785568,
+        "n": 3
+      },
+      "detected": {
+        "mean": 1.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "detection_delay_steps": {
+        "mean": 23.333333333333332,
+        "std": 11.547005383792515,
+        "ci95": 13.066666666666666,
+        "n": 3
+      },
+      "false_alarms": {
+        "mean": 0.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "n_alarms": {
+        "mean": 1.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "n_adaptations": {
+        "mean": 0.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      }
+    },
+    "online_static": {
+      "pre_drift_reward": {
+        "mean": -15.636004131326336,
+        "std": 1.82978694821417,
+        "ci95": 2.0705988547377854,
+        "n": 3
+      },
+      "post_drift_reward": {
+        "mean": -177.91066712773986,
+        "std": 6.057999262431216,
+        "ci95": 6.855271509633825,
+        "n": 3
+      },
+      "final_post_drift_reward": {
+        "mean": -176.2099079739878,
+        "std": 4.323035995374094,
+        "ci95": 4.891975751465523,
+        "n": 3
+      },
+      "initial_post_drift_reward": {
+        "mean": -175.62183852667303,
+        "std": 41.720871062406744,
+        "ci95": 47.21161003186416,
+        "n": 3
+      },
+      "drift_episode_return": {
+        "mean": -107.88033201431874,
+        "std": 23.407610067116394,
+        "ci95": 26.488204347737472,
+        "n": 3
+      },
+      "reward_drop": {
+        "mean": 159.98583439534667,
+        "std": 40.667384361170235,
+        "ci95": 46.01947760399284,
+        "n": 3
+      },
+      "cumulative_regret": {
+        "mean": 3732.317248917511,
+        "std": 102.07025144333004,
+        "ci95": 115.50336280823639,
+        "n": 3
+      },
+      "baseline_post_drift_reward": {
+        "mean": -193.96454473163791,
+        "std": 40.602410828752504,
+        "ci95": 45.94595313058695,
+        "n": 3
+      },
+      "improvement_over_frozen": {
+        "mean": 17.72106325740876,
+        "std": 5.250380241755294,
+        "ci95": 5.94136455401361,
+        "n": 3
+      },
+      "recovered_5": {
+        "mean": 1.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovery_time_steps_5": {
+        "mean": 1320.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovery_time_episodes_5": {
+        "mean": 3.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovered_10": {
+        "mean": 1.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovery_time_steps_10": {
+        "mean": 1800.0,
+        "std": 831.3843876330611,
+        "ci95": 940.8000000000001,
+        "n": 3
+      },
+      "recovery_time_episodes_10": {
+        "mean": 4.333333333333333,
+        "std": 2.309401076758503,
+        "ci95": 2.6133333333333333,
+        "n": 3
+      },
+      "recovered_90": {
+        "mean": 0.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovery_time_steps_90": {
+        "mean": 8520.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovery_time_episodes_90": {
+        "mean": 23.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "sla_completion_pre": {
+        "mean": 1.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "sla_violations_pre": {
+        "mean": 0.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "throttle_gpu_steps_pre": {
+        "mean": 32.666666666666664,
+        "std": 4.907477288111821,
+        "ci95": 5.5533333333333355,
+        "n": 3
+      },
+      "throttle_events_pre": {
+        "mean": 20.11111111111111,
+        "std": 2.636987619179071,
+        "ci95": 2.9840324030941843,
+        "n": 3
+      },
+      "final_queue_pre": {
+        "mean": 1.3333333333333333,
+        "std": 0.881917103688197,
+        "ci95": 0.9979831513459387,
+        "n": 3
+      },
+      "jobs_completed_pre": {
+        "mean": 64.27777777777779,
+        "std": 3.7577081273524158,
+        "ci95": 4.252247045771406,
+        "n": 3
+      },
+      "sla_completion_post": {
+        "mean": 0.9994073874036067,
+        "std": 0.0005747775903769031,
+        "ci95": 0.0006504220731954082,
+        "n": 3
+      },
+      "sla_violations_post": {
+        "mean": 0.043478260869565216,
+        "std": 0.043478260869565216,
+        "ci95": 0.0492002838092029,
+        "n": 3
+      },
+      "throttle_gpu_steps_post": {
+        "mean": 967.9565217391305,
+        "std": 94.58611463256887,
+        "ci95": 107.03426473964029,
+        "n": 3
+      },
+      "throttle_events_post": {
+        "mean": 8.072463768115943,
+        "std": 3.521560203005203,
+        "ci95": 3.9850205130981533,
+        "n": 3
+      },
+      "final_queue_post": {
+        "mean": 67.6376811594203,
+        "std": 1.9668006960406041,
+        "ci95": 2.225644506150717,
+        "n": 3
+      },
+      "jobs_completed_post": {
+        "mean": 73.2463768115942,
+        "std": 2.0217780890745307,
+        "ci95": 2.2878572829789805,
+        "n": 3
+      },
+      "detected": {
+        "mean": 1.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "detection_delay_steps": {
+        "mean": 16.666666666666668,
+        "std": 5.773502691896257,
+        "ci95": 6.533333333333333,
+        "n": 3
+      },
+      "false_alarms": {
+        "mean": 0.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "n_alarms": {
+        "mean": 1.3333333333333333,
+        "std": 0.5773502691896257,
+        "ci95": 0.6533333333333333,
+        "n": 3
+      },
+      "n_adaptations": {
+        "mean": 0.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      }
+    },
+    "online_drift": {
+      "pre_drift_reward": {
+        "mean": -15.636004131326336,
+        "std": 1.82978694821417,
+        "ci95": 2.0705988547377854,
+        "n": 3
+      },
+      "post_drift_reward": {
+        "mean": -169.9572469521282,
+        "std": 13.006027069780856,
+        "ci95": 14.717705130458054,
+        "n": 3
+      },
+      "final_post_drift_reward": {
+        "mean": -167.99955031652502,
+        "std": 15.631797746957792,
+        "ci95": 17.68904436876278,
+        "n": 3
+      },
+      "initial_post_drift_reward": {
+        "mean": -170.51538069671162,
+        "std": 47.40698222685569,
+        "ci95": 53.64605054228016,
+        "n": 3
+      },
+      "drift_episode_return": {
+        "mean": -115.10419860767705,
+        "std": 29.319247349885654,
+        "ci95": 33.17785168579166,
+        "n": 3
+      },
+      "reward_drop": {
+        "mean": 154.8793765653853,
+        "std": 46.47390834370363,
+        "ci95": 52.59017804536131,
+        "n": 3
+      },
+      "cumulative_regret": {
+        "mean": 3549.388584878443,
+        "std": 301.37958746095575,
+        "ci95": 341.04310845972867,
+        "n": 3
+      },
+      "baseline_post_drift_reward": {
+        "mean": -193.96454473163791,
+        "std": 40.602410828752504,
+        "ci95": 45.94595313058695,
+        "n": 3
+      },
+      "improvement_over_frozen": {
+        "mean": 25.6744834330204,
+        "std": 7.790366254163573,
+        "ci95": 8.815629305697147,
+        "n": 3
+      },
+      "recovered_5": {
+        "mean": 1.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovery_time_steps_5": {
+        "mean": 1320.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovery_time_episodes_5": {
+        "mean": 3.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovered_10": {
+        "mean": 1.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovery_time_steps_10": {
+        "mean": 2160.0,
+        "std": 1454.922678357857,
+        "ci95": 1646.4,
+        "n": 3
+      },
+      "recovery_time_episodes_10": {
+        "mean": 5.333333333333333,
+        "std": 4.041451884327381,
+        "ci95": 4.573333333333334,
+        "n": 3
+      },
+      "recovered_90": {
+        "mean": 0.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovery_time_steps_90": {
+        "mean": 8520.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "recovery_time_episodes_90": {
+        "mean": 23.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "sla_completion_pre": {
+        "mean": 1.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "sla_violations_pre": {
+        "mean": 0.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "throttle_gpu_steps_pre": {
+        "mean": 32.666666666666664,
+        "std": 4.907477288111821,
+        "ci95": 5.5533333333333355,
+        "n": 3
+      },
+      "throttle_events_pre": {
+        "mean": 20.11111111111111,
+        "std": 2.636987619179071,
+        "ci95": 2.9840324030941843,
+        "n": 3
+      },
+      "final_queue_pre": {
+        "mean": 1.3333333333333333,
+        "std": 0.881917103688197,
+        "ci95": 0.9979831513459387,
+        "n": 3
+      },
+      "jobs_completed_pre": {
+        "mean": 64.27777777777779,
+        "std": 3.7577081273524158,
+        "ci95": 4.252247045771406,
+        "n": 3
+      },
+      "sla_completion_post": {
+        "mean": 1.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "sla_violations_post": {
+        "mean": 0.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "throttle_gpu_steps_post": {
+        "mean": 1041.695652173913,
+        "std": 97.29965602396466,
+        "ci95": 110.10492589108821,
+        "n": 3
+      },
+      "throttle_events_post": {
+        "mean": 8.333333333333334,
+        "std": 3.296997927981461,
+        "ci95": 3.730904376825961,
+        "n": 3
+      },
+      "final_queue_post": {
+        "mean": 60.565217391304344,
+        "std": 4.7859672002206475,
+        "ci95": 5.415831724705016,
+        "n": 3
+      },
+      "jobs_completed_post": {
+        "mean": 79.91304347826087,
+        "std": 3.4487881765307735,
+        "ci95": 3.9026712129121597,
+        "n": 3
+      },
+      "detected": {
+        "mean": 1.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "detection_delay_steps": {
+        "mean": 16.666666666666668,
+        "std": 5.773502691896257,
+        "ci95": 6.533333333333333,
+        "n": 3
+      },
+      "false_alarms": {
+        "mean": 0.0,
+        "std": 0.0,
+        "ci95": 0.0,
+        "n": 3
+      },
+      "n_alarms": {
+        "mean": 1.3333333333333333,
+        "std": 0.5773502691896257,
+        "ci95": 0.6533333333333333,
+        "n": 3
+      },
+      "n_adaptations": {
+        "mean": 1.3333333333333333,
+        "std": 0.5773502691896257,
+        "ci95": 0.6533333333333333,
+        "n": 3
+      }
+    }
+  },
+  "paired": {
+    "online_drift_minus_frozen": {
+      "post_drift_reward": {
+        "mean": 25.674483433020395,
+        "std": 7.79036625416354,
+        "ci95": 8.81562930569711,
+        "n": 3,
+        "seeds_better": 3
+      },
+      "final_post_drift_reward": {
+        "mean": 26.238600527712816,
+        "std": 7.290811069241231,
+        "ci95": 8.25032939753677,
+        "n": 3,
+        "seeds_better": 3
+      },
+      "cumulative_regret": {
+        "mean": -579.4688889029321,
+        "std": 169.41659916461668,
+        "ci95": 191.71292950044943,
+        "n": 3,
+        "seeds_better": 3
+      },
+      "throttle_gpu_steps_post": {
+        "mean": -505.9855072463768,
+        "std": 93.28584172944338,
+        "ci95": 105.56286743478692,
+        "n": 3,
+        "seeds_better": 3
+      },
+      "recovery_time_steps_10": {
+        "mean": -6360.0,
+        "std": 1454.922678357857,
+        "ci95": 1646.4,
+        "n": 3,
+        "seeds_better": 3
+      }
+    },
+    "online_drift_minus_online_static": {
+      "post_drift_reward": {
+        "mean": 7.953420175611616,
+        "std": 11.872173803530538,
+        "ci95": 13.434629373015383,
+        "n": 3,
+        "seeds_better": 2
+      },
+      "final_post_drift_reward": {
+        "mean": 8.210357657462831,
+        "std": 13.526179738954651,
+        "ci95": 15.306313286249752,
+        "n": 3,
+        "seeds_better": 2
+      },
+      "cumulative_regret": {
+        "mean": -182.92866403906783,
+        "std": 273.05999748120286,
+        "ci95": 308.99647557935435,
+        "n": 3,
+        "seeds_better": 2
+      },
+      "throttle_gpu_steps_post": {
+        "mean": 73.73913043478255,
+        "std": 125.22556585635927,
+        "ci95": 141.70606774692078,
+        "n": 3,
+        "seeds_better": 1
+      },
+      "recovery_time_steps_10": {
+        "mean": 360.0,
+        "std": 623.5382907247958,
+        "ci95": 705.6,
+        "n": 3,
+        "seeds_better": 0
+      }
+    }
+  }
+}

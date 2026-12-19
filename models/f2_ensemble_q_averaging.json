@@ -1,0 +1,36 @@
+{
+  "agent": "q_averaging",
+  "type": "ensemble",
+  "weights": [
+    1.0,
+    1.0,
+    1.0
+  ],
+  "action_nvec": [
+    5,
+    4
+  ],
+  "settings": {
+    "normalize": "minmax"
+  },
+  "members": [
+    {
+      "name": "q_learning",
+      "class": "QLearningAgent",
+      "module": "src.agents.tabular.q_learning",
+      "checkpoint": "f2_q_learning.pkl"
+    },
+    {
+      "name": "sarsa",
+      "class": "SarsaAgent",
+      "module": "src.agents.tabular.sarsa",
+      "checkpoint": "f2_sarsa.pkl"
+    },
+    {
+      "name": "expected_sarsa",
+      "class": "ExpectedSarsaAgent",
+      "module": "src.agents.tabular.expected_sarsa",
+      "checkpoint": "f2_expected_sarsa.pkl"
+    }
+  ]
+}
