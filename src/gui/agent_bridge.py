@@ -328,71 +328,69 @@ def load_f2_checkpoints(agents: dict, model_dir: str | Path = "models") -> list:
 
 # ------------------------------------------------------------------ registry
 class MARLGuiAgent:
-    """Thin ``AgentContract`` wrapper over the cooperative F3 MARL pair."""
+    """Thin ``AgentContract`` wrapper over the cooperative F3 ``JointMARLAgent``."""
 
     name = "f3_marl_cooperative"
     agent_type = "marl"
 
     def __init__(self, env: ThermalGPUEnv, *, model_dir: str | Path = "models",
                  seed: int = 0) -> None:
-        import pickle
+        from src.marl import CoolingAgent, JointMARLAgent, SchedulerMARLAgent
+
         self.env = env
         self.seed = int(seed)
         self.model_dir = Path(model_dir)
         self.last_scheduler_action = 0
-        self.last_cooling_action: list[int] = [0] * env.cfg.n_racks
-        self.checkpoints_loaded = False
-        self.scheduler = None
-        self.cooling = None
+        self.last_cooling_action: list[int] = [0] * (len(env.action_space.nvec) - 1)
+        self.last_cooling_mode = ""
+
+        scheduler = SchedulerMARLAgent(seed=seed, env=env)
+        cooling = CoolingAgent(seed=seed)
+        self.joint = JointMARLAgent(
+            scheduler=scheduler,
+            cooling=cooling,
+            env=env,
+        )
+
         sched_path = self.model_dir / "f3_marl_scheduler_seed0.pkl"
         cool_path = self.model_dir / "f3_marl_cooling_seed0.pkl"
         if not sched_path.exists():
             sched_path = self.model_dir / "f3_marl_scheduler.pkl"
         if not cool_path.exists():
             cool_path = self.model_dir / "f3_marl_cooling.pkl"
-        try:
-            if sched_path.exists():
-                with open(sched_path, "rb") as f:
-                    self.scheduler = pickle.load(f)
-            if cool_path.exists():
-                with open(cool_path, "rb") as f:
-                    self.cooling = pickle.load(f)
-            self.checkpoints_loaded = self.scheduler is not None and self.cooling is not None
-        except Exception:
-            self.scheduler = None
-            self.cooling = None
-            self.checkpoints_loaded = False
+
+        self.checkpoints_loaded = False
+        if sched_path.exists() and cool_path.exists():
+            self.joint.scheduler.load(sched_path)
+            self.joint.cooling.load(cool_path)
+            self.checkpoints_loaded = True
+
+    def bind_env(self, env: ThermalGPUEnv) -> "MARLGuiAgent":
+        self.env = env
+        self.joint.bind_env(env)
+        return self
 
     def reset(self, seed: Optional[int] = None) -> None:
         self.last_scheduler_action = 0
-        self.last_cooling_action = [0] * self.env.cfg.n_racks
+        self.last_cooling_action = [0] * (len(self.env.action_space.nvec) - 1)
+        self.last_cooling_mode = ""
 
     def select_action(self, obs: np.ndarray, info: Optional[Mapping[str, Any]] = None,
                       explore: Optional[bool] = None) -> np.ndarray:
-        n_cool_dims = len(self.env.action_space.nvec) - 1
-        n_cool_levels = int(self.env.action_space.nvec[1]) if n_cool_dims > 0 else len(self.env.cfg.cooling_levels)
-        sched_a = 0
-        cool_a = [min(1, n_cool_levels - 1)] * n_cool_dims
-        try:
-            if self.scheduler is not None and hasattr(self.scheduler, "select_action"):
-                sa = self.scheduler.select_action(obs, info or {}, explore=False)
-                sched_a = int(sa[0]) if isinstance(sa, (list, tuple, np.ndarray)) else int(sa)
-        except Exception:
-            sched_a = 0
-        try:
-            if self.cooling is not None and hasattr(self.cooling, "select_action"):
-                ca = self.cooling.select_action(obs, info or {}, explore=False)
-                if isinstance(ca, (list, tuple, np.ndarray)):
-                    cool_a = [int(np.clip(v, 0, n_cool_levels - 1)) for v in ca[:n_cool_dims]]
-                else:
-                    cool_a = [int(np.clip(ca, 0, n_cool_levels - 1))] * n_cool_dims
-        except Exception:
-            pass
-        if len(cool_a) < n_cool_dims:
-            cool_a = cool_a + [cool_a[-1] if cool_a else 0] * (n_cool_dims - len(cool_a))
-        self.last_scheduler_action = sched_a
-        self.last_cooling_action = list(cool_a)
-        return np.array([sched_a, *cool_a], dtype=np.int64)
+        from src.marl import CoolingMode
+
+        ex = False if explore is None else bool(explore)
+        action = self.joint.select_action(obs, info=info, explore=ex)
+        arr = np.asarray(action, dtype=np.int64).reshape(-1)
+        self.last_scheduler_action = int(arr[0])
+        self.last_cooling_action = [int(v) for v in arr[1:]]
+        cool_flat = getattr(self.joint.cooling, "_last_flat", None)
+        if cool_flat is not None:
+            try:
+                self.last_cooling_mode = CoolingMode(int(cool_flat)).name
+            except ValueError:
+                self.last_cooling_mode = str(cool_flat)
+        return arr
 
     def update(self, *args, **kwargs) -> dict:
         return {}
@@ -403,6 +401,7 @@ class MARLGuiAgent:
             "checkpoints_loaded": self.checkpoints_loaded,
             "scheduler_action": self.last_scheduler_action,
             "cooling_action": list(self.last_cooling_action),
+            "cooling_mode": self.last_cooling_mode,
         }
 
 
@@ -444,7 +443,9 @@ class OnlineRLGuiAgent:
                info: Optional[Mapping[str, Any]] = None) -> dict:
         res = self.learner.update(obs, action, reward, next_obs, terminated, truncated, info)
         if isinstance(res, dict):
-            self.last_drift = bool(res.get("drift_detected", res.get("alarm", False)))
+            self.last_drift = bool(
+                res.get("drift_alarm", False) or getattr(self.learner, "boost", 0.0) > 0.0
+            )
         return res if isinstance(res, dict) else {}
 
     def get_status_metadata(self) -> dict[str, Any]:
