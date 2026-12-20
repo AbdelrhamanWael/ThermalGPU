@@ -32,6 +32,10 @@ from reportlab.platypus import (
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "Final_Report.pdf"
+TEAM_MEMBERS = [
+    # Replace with verified names and student IDs before final submission:
+    "Student 1 (ID: 000000)",
+]
 PAGE_W, PAGE_H = A4
 INK = colors.HexColor("#182334")
 NAVY = colors.HexColor("#10253F")
@@ -280,7 +284,7 @@ def make_story():
     story += [Spacer(1, 13 * mm)]
     cover_rows = [
         ("Project", "ThermalGPU - energy-aware GPU job placement and cooling control"),
-        ("Team members / IDs", "Not present in the repository or supplied requirements; add verified names and IDs before submission."),
+        ("Team members / IDs", ", ".join(TEAM_MEMBERS)),
         ("Implementation basis", "ThermalGPUEnv, F2 tabular RL and ensembles, GUI, and implemented bonus modules F3-F6."),
         ("Report date", date.today().strftime("%d %B %Y")),
         ("Reproduction", "Run: .venv/Scripts/python.exe scripts/generate_final_report.py"),
@@ -344,7 +348,7 @@ def make_story():
         [para("Large combinatorial state/action space", "TableCellBoldx"), para("The default discrete table has 10 dimensions with four bins each (4^10 = 1,048,576 states) and 20 joint actions (5 placement/defer choices x 4 global cooling choices). Strict masks exclude invalid rack placements.", "TableCellx"), para("Sparse tabular learning is sample-inefficient at full scale. F2 trains on a smaller 2-rack/4-GPU benchmark; saved checkpoints are evaluated separately on the default environment.", "TableCellx")],
     ]
     story += [styled_table(challenge_rows, [38 * mm, 73 * mm, BODY_W - 111 * mm])]
-    story += [para("Evidence captures (real screenshots required for the final package)", "H2x")]
+    story += [para("Captured Environment & Challenge Evidence", "H2x")]
     screenshot_w = (BODY_W - 6 * mm) / 2
     story += [Table([
         [screenshot_or_placeholder("assets/submission/challenge_energy_thermal_sla.png", "Capture a real high-load episode showing energy, rack temperature, throttling and SLA telemetry.", screenshot_w, 44 * mm), screenshot_or_placeholder("assets/submission/challenge_adaptive_drift.png", "Capture the cooling fault, heatwave, load shift or adaptive event visible in the running system.", screenshot_w, 44 * mm)],
@@ -383,6 +387,7 @@ def make_story():
     story += [PageBreak(), para("F2 Training and Benchmark Plots", "H1x")]
     story += [plot_grid([
         ("docs/f2_benchmark_learning_curves.png", "F2 training learning curves, six seeds."),
+        ("docs/f2_benchmark_success_rate_curves.png", "F2 success / SLA rate learning curves (window=10)."),
         ("docs/f2_benchmark_return.png", "F2 episode-return comparison."),
         ("docs/f2_benchmark_energy.png", "F2 energy comparison."),
         ("docs/f2_benchmark_energy_vs_violations.png", "Energy cost versus thermal SLA violations."),
@@ -456,8 +461,27 @@ def make_story():
         ("results/f5_online_rl_reward_curve.png", "F5 online reward curve around the drift event."),
         ("results/f5_online_rl_summary.png", "F5 benchmark summary visualization."),
     ], img_w=75 * mm, img_h=47 * mm)]
-    story += [para("Bonus 4 - Adaptive environment", "H2x"), para("AdaptiveConfig and EventScheduler in src/env/adaptive_controller.py can vary ambient temperature through a day/night cycle and schedule ambient shifts, cooling failures, load spikes and GPU maintenance/offline events. configs/adaptive.yaml and configs/adaptive_cooling_fault.yaml define reproducible examples, including a rack cooling fault, load spike, ambient rise and GPU offline interval. The difficulty parameter controls the random-event regime; events are seeded at reset for reproducible scenarios. Optional time-of-use tariffs are configured separately through TariffConfig in src/env/thermal_env.py.")]
-    story += [para("Bonus 5 - Hierarchical RL (F4)", "H2x"), para("The High-Level Manager chooses among ECO_POWER_CAP, BALANCED_SLA and MAX_THROUGHPUT options. The Low-Level Executor selects placement and cooling actions under the official action mask. The Semi-MDP wrapper accumulates discounted option reward R_option = sum(k=0..tau-1) gamma^k r_(t+k), tracks duration tau, and permits early option termination. Checkpoints are models/hrl_manager.npy and models/hrl_executor.npy. results/hrl_eval.json records 1,000 training episodes and 20 evaluation episodes: mean reward -179.35, 709.6 jobs completed, 100% SLA, zero throttling and zero violations.")]
+    story += [para("Bonus 4 - Adaptive environment", "H2x"), para("AdaptiveConfig and EventScheduler in src/env/adaptive_controller.py vary ambient temperature through a day/night cycle and schedule ambient shifts, cooling failures, load spikes and GPU maintenance/offline events. AutoDifficultyController in src/env/auto_difficulty.py adjusts difficulty automatically across episodes using rolling Average Reward and Success Rate.")]
+    b4_path = ROOT / "results" / "b4_adaptive_vs_fixed_summary.json"
+    if b4_path.exists():
+        b4 = json.loads(b4_path.read_text(encoding="utf-8"))
+        b4_rows = [["Regime", "Return (mean +/- std)", "Success Rate", "Throttled Steps", "Final Difficulty"]]
+        for arm_key, label in [("fixed_difficulty", "Fixed (0.5)"), ("adaptive_auto_difficulty", "Adaptive Auto-Difficulty")]:
+            d = b4[arm_key]
+            b4_rows.append([label, f"{d['episode_reward_mean']:.2f} +/- {d['episode_reward_std']:.2f}", f"{d['success_rate_mean']*100:.1f}%", f"{d['throttled_gpu_steps_mean']:.1f}", f"{d['final_difficulty_mean']:.2f}"])
+        story += [styled_table(b4_rows, [44 * mm, 38 * mm, 24 * mm, 28 * mm, 26 * mm])]
+    if (ROOT / "results" / "b4_adaptive_vs_fixed.png").exists():
+        story += [plot_grid([("results/b4_adaptive_vs_fixed.png", "B4 Fixed vs. Adaptive auto-difficulty benchmark.")], img_w=155 * mm, img_h=62 * mm)]
+    story += [para("Bonus 5 - Hierarchical RL (F4)", "H2x"), para("The High-Level Manager chooses among ECO_POWER_CAP, BALANCED_SLA and MAX_THROUGHPUT options. The Low-Level Executor selects placement and cooling actions under the official action mask. The Semi-MDP wrapper accumulates discounted option reward R_option = sum(k=0..tau-1) gamma^k r_(t+k), tracks duration tau, and permits early option termination. Checkpoints are models/hrl_manager.npy and models/hrl_executor.npy.")]
+    f4_path = ROOT / "results" / "f4_hrl_vs_flat_summary.json"
+    if f4_path.exists():
+        f4 = json.loads(f4_path.read_text(encoding="utf-8"))
+        f4_rows = [["Agent", "Return (mean +/- std)", "SLA Rate", "Throttled Steps", "PUE"]]
+        for k, d in f4["agents"].items():
+            f4_rows.append([k, f"{d['episode_reward_mean']:.2f} +/- {d['episode_reward_std']:.2f}", f"{d['sla_rate_mean']*100:.1f}%", f"{d['throttled_gpu_steps_mean']:.1f}", f"{d['pue_mean']:.3f}"])
+        story += [styled_table(f4_rows, [42 * mm, 40 * mm, 22 * mm, 28 * mm, 20 * mm])]
+    if (ROOT / "results" / "f4_hrl_vs_flat_comparison.png").exists():
+        story += [plot_grid([("results/f4_hrl_vs_flat_comparison.png", "B5 paired HRL vs. flat agents benchmark (seeds 100..119).")], img_w=155 * mm, img_h=62 * mm)]
     story += [PageBreak(), para("Bonus Evidence Screenshots", "H1x"), para("Add real captures at the paths indicated below. The generator replaces each placeholder automatically when the image exists.", "Smallx")]
     story += [Table([
         [screenshot_or_placeholder("assets/submission/thermalgpu_bonus_voice.png", "Capture recognized voice command and resulting GUI action/audio alert.", screenshot_w, 39 * mm), screenshot_or_placeholder("assets/submission/thermalgpu_bonus_marl.png", "Capture both scheduler and cooling agents operating in the same episode.", screenshot_w, 39 * mm)],
@@ -476,8 +500,8 @@ def make_story():
         ("Final report", "Final_Report.pdf (this file)"),
         ("Source code", "src/env/, src/agents/, src/hrl/, src/marl/, src/online_rl/, src/gui/, src/voice/, scripts/"),
         ("Trained models", "models/ checkpoint files; include the actual saved files in the ZIP"),
-        ("Main demo video", "Main_Demo.mp4 - not present/generated by this report"),
-        ("Bonus demo video", "Bonus_Demo.mp4 - required because bonus features are implemented; not present/generated here"),
+        ("Main demo video", "Recorded under Videos/Base/ (rename to Main_Demo.mp4 in the final ZIP)"),
+        ("Bonus demo video", "Recorded under Videos/Bonus/ (rename to Bonus_Demo.mp4 in the final ZIP)"),
         ("Screenshots", "Capture the named assets/submission/*.png files shown in the placeholders and rerun the generator"),
         ("Team identity", "Add all names and student IDs to the cover and ZIP filename"),
     ]

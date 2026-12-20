@@ -325,9 +325,19 @@ class App(tk.Tk):
             get_meta = getattr(agent, "get_status_metadata", None)
             if callable(get_meta):
                 meta = get_meta() or {}
-                mode = meta.get("active_hrl_mode")
-                remaining = meta.get("steps_remaining_in_option")
-                text = (f"HRL Mode: {mode} ({remaining})" if mode else "HRL Mode: idle")
+                if "scheduler_action" in meta and "cooling_action" in meta:
+                    sa = meta.get("scheduler_action")
+                    ca = meta.get("cooling_action")
+                    text = f"MARL | Scheduler: {sa} | Cooling: {ca}"
+                elif "drift_detected" in meta:
+                    eps = meta.get("epsilon", 0.0)
+                    alpha = meta.get("alpha", 0.0)
+                    drift = "DRIFT!" if meta.get("drift_detected") else "stable"
+                    text = f"Online RL | eps={eps:.2f} alpha={alpha:.2f} {drift}"
+                else:
+                    mode = meta.get("active_hrl_mode")
+                    remaining = meta.get("steps_remaining_in_option")
+                    text = (f"HRL Mode: {mode} ({remaining})" if mode else "HRL Mode: idle")
             else:
                 text = f"Agent: {self.agent_var.get()}"
         self.decision_lbl.config(text=text)
@@ -472,7 +482,18 @@ class App(tk.Tk):
 
 
 def main() -> None:
-    App().mainloop()
+    import argparse
+    from src.env import EnvConfig, TariffConfig
+
+    parser = argparse.ArgumentParser(description="ThermalGPU 2D Floorplan GUI")
+    parser.add_argument("--tariff", action="store_true",
+                        help="Enable dynamic peak/off-peak electricity tariff in EnvConfig")
+    parser.add_argument("--seed", type=int, default=None, help="Optional RNG seed")
+    args = parser.parse_args()
+
+    cfg = EnvConfig(tariff=TariffConfig(enabled=True)) if args.tariff else EnvConfig()
+    bridge = EnvBridge(config=cfg, seed=args.seed)
+    App(bridge=bridge, seed=args.seed).mainloop()
 
 
 if __name__ == "__main__":

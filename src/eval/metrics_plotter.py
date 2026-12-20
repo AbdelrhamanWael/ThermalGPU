@@ -60,6 +60,42 @@ def plot_learning_curves(curves: Mapping[str, Sequence[Sequence[float]]], path,
     return Path(path)
 
 
+def plot_success_rate_curves(
+    histories: Mapping[str, Sequence[Sequence[float]]],
+    output_path: str | Path,
+    window: int = 10,
+) -> Path:
+    """Plot moving-average Success / SLA Rate curves with +/- 1 std band across seeds."""
+    plt = _pyplot()
+    fig, ax = plt.subplots(figsize=(8, 4.5), dpi=140)
+    for name, runs in histories.items():
+        if not runs:
+            continue
+        stacked = np.vstack([_smooth(run, window) * 100.0 for run in runs])
+        mean = stacked.mean(axis=0)
+        if stacked.shape[0] > 1:
+            std = stacked.std(axis=0, ddof=1)
+            ax.fill_between(
+                np.arange(mean.size),
+                np.clip(mean - std, 0.0, 100.0),
+                np.clip(mean + std, 0.0, 100.0),
+                alpha=0.2,
+            )
+        ax.plot(mean, label=f"{name} (n={stacked.shape[0]})", linewidth=1.6)
+    ax.set_xlabel(f"Episode (moving average, window={window})")
+    ax.set_ylabel("Success / SLA Rate (%)")
+    ax.set_ylim(-2.0, 105.0)
+    ax.set_title("F2 Success / SLA Rate Learning Curves")
+    ax.grid(alpha=0.25)
+    ax.legend(fontsize=7, ncol=2)
+    fig.tight_layout()
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out)
+    plt.close(fig)
+    return out
+
+
 def plot_metric_comparison(summary: Mapping[str, Mapping], path, *, metric: str = "return",
                            ylabel: Optional[str] = None, title: Optional[str] = None):
     """Bar chart of one metric with its standard deviation across seeds."""

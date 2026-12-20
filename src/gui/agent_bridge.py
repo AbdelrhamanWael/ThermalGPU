@@ -327,13 +327,143 @@ def load_f2_checkpoints(agents: dict, model_dir: str | Path = "models") -> list:
 
 
 # ------------------------------------------------------------------ registry
+class MARLGuiAgent:
+    """Thin ``AgentContract`` wrapper over the cooperative F3 MARL pair."""
+
+    name = "f3_marl_cooperative"
+    agent_type = "marl"
+
+    def __init__(self, env: ThermalGPUEnv, *, model_dir: str | Path = "models",
+                 seed: int = 0) -> None:
+        import pickle
+        self.env = env
+        self.seed = int(seed)
+        self.model_dir = Path(model_dir)
+        self.last_scheduler_action = 0
+        self.last_cooling_action: list[int] = [0] * env.cfg.n_racks
+        self.checkpoints_loaded = False
+        self.scheduler = None
+        self.cooling = None
+        sched_path = self.model_dir / "f3_marl_scheduler_seed0.pkl"
+        cool_path = self.model_dir / "f3_marl_cooling_seed0.pkl"
+        if not sched_path.exists():
+            sched_path = self.model_dir / "f3_marl_scheduler.pkl"
+        if not cool_path.exists():
+            cool_path = self.model_dir / "f3_marl_cooling.pkl"
+        try:
+            if sched_path.exists():
+                with open(sched_path, "rb") as f:
+                    self.scheduler = pickle.load(f)
+            if cool_path.exists():
+                with open(cool_path, "rb") as f:
+                    self.cooling = pickle.load(f)
+            self.checkpoints_loaded = self.scheduler is not None and self.cooling is not None
+        except Exception:
+            self.scheduler = None
+            self.cooling = None
+            self.checkpoints_loaded = False
+
+    def reset(self, seed: Optional[int] = None) -> None:
+        self.last_scheduler_action = 0
+        self.last_cooling_action = [0] * self.env.cfg.n_racks
+
+    def select_action(self, obs: np.ndarray, info: Optional[Mapping[str, Any]] = None,
+                      explore: Optional[bool] = None) -> np.ndarray:
+        n_cool_dims = len(self.env.action_space.nvec) - 1
+        n_cool_levels = int(self.env.action_space.nvec[1]) if n_cool_dims > 0 else len(self.env.cfg.cooling_levels)
+        sched_a = 0
+        cool_a = [min(1, n_cool_levels - 1)] * n_cool_dims
+        try:
+            if self.scheduler is not None and hasattr(self.scheduler, "select_action"):
+                sa = self.scheduler.select_action(obs, info or {}, explore=False)
+                sched_a = int(sa[0]) if isinstance(sa, (list, tuple, np.ndarray)) else int(sa)
+        except Exception:
+            sched_a = 0
+        try:
+            if self.cooling is not None and hasattr(self.cooling, "select_action"):
+                ca = self.cooling.select_action(obs, info or {}, explore=False)
+                if isinstance(ca, (list, tuple, np.ndarray)):
+                    cool_a = [int(np.clip(v, 0, n_cool_levels - 1)) for v in ca[:n_cool_dims]]
+                else:
+                    cool_a = [int(np.clip(ca, 0, n_cool_levels - 1))] * n_cool_dims
+        except Exception:
+            pass
+        if len(cool_a) < n_cool_dims:
+            cool_a = cool_a + [cool_a[-1] if cool_a else 0] * (n_cool_dims - len(cool_a))
+        self.last_scheduler_action = sched_a
+        self.last_cooling_action = list(cool_a)
+        return np.array([sched_a, *cool_a], dtype=np.int64)
+
+    def update(self, *args, **kwargs) -> dict:
+        return {}
+
+    def get_status_metadata(self) -> dict[str, Any]:
+        return {
+            "agent": self.name,
+            "checkpoints_loaded": self.checkpoints_loaded,
+            "scheduler_action": self.last_scheduler_action,
+            "cooling_action": list(self.last_cooling_action),
+        }
+
+
+class OnlineRLGuiAgent:
+    """``AgentContract`` wrapper around ``OnlineLearner`` for the GUI."""
+
+    name = "f5_online_rl_drift_aware"
+    agent_type = "online_rl"
+
+    def __init__(self, env: ThermalGPUEnv, *, model_dir: str | Path = "models",
+                 seed: int = 0) -> None:
+        from src.eval.benchmark_runner import build_agents
+        from src.online_rl.online_learner import OnlineLearner
+
+        self.env = env
+        self.last_drift = False
+        f2 = build_agents(env, seed=seed)
+        load_f2_checkpoints(f2, model_dir)
+        base_q = f2["q_learning"]
+        self.learner = OnlineLearner.from_agent(base_q, mode="online", seed=seed)
+        if hasattr(self.learner, "bind_env"):
+            self.learner.bind_env(env)
+
+    def reset(self, seed: Optional[int] = None) -> None:
+        self.last_drift = False
+        if hasattr(self.learner, "reset"):
+            try:
+                self.learner.reset(seed=seed)
+            except TypeError:
+                self.learner.reset()
+
+    def select_action(self, obs: np.ndarray, info: Optional[Mapping[str, Any]] = None,
+                      explore: Optional[bool] = None) -> np.ndarray:
+        ex = True if explore is None else bool(explore)
+        return np.asarray(self.learner.select_action(obs, info, explore=ex), dtype=np.int64)
+
+    def update(self, obs: np.ndarray, action: np.ndarray, reward: float,
+               next_obs: np.ndarray, terminated: bool, truncated: bool,
+               info: Optional[Mapping[str, Any]] = None) -> dict:
+        res = self.learner.update(obs, action, reward, next_obs, terminated, truncated, info)
+        if isinstance(res, dict):
+            self.last_drift = bool(res.get("drift_detected", res.get("alarm", False)))
+        return res if isinstance(res, dict) else {}
+
+    def get_status_metadata(self) -> dict[str, Any]:
+        return {
+            "agent": self.name,
+            "epsilon": float(getattr(self.learner, "epsilon", 0.0)),
+            "alpha": float(getattr(self.learner, "alpha", 0.0)),
+            "drift_detected": self.last_drift,
+        }
+
+
 def build_agent_registry(env: ThermalGPUEnv, *, model_dir: str | Path = "models",
                          seed: int = 0, include_f1_baselines: bool = True,
-                         include_f2: bool = True, include_f4: bool = True
+                         include_f2: bool = True, include_f3: bool = True,
+                         include_f4: bool = True, include_f5: bool = True
                          ) -> dict[str, Any]:
     """Collect every GUI-selectable agent, keyed by display name.
 
-    Order: F1 rule baselines, F2 tabular/ensemble agents, F4 HRL last.
+    Order: F1 rule baselines, F2 tabular/ensemble agents, F3 MARL, F4 HRL, F5 Online RL.
     """
     from src.baselines import BASELINES
     from src.eval.benchmark_runner import build_agents
@@ -347,6 +477,10 @@ def build_agent_registry(env: ThermalGPUEnv, *, model_dir: str | Path = "models"
         f2_agents = build_agents(env, seed=seed)
         load_f2_checkpoints(f2_agents, model_dir)
         agents.update(f2_agents)
+    if include_f3:
+        agents["F3 MARL (Cooperative)"] = MARLGuiAgent(env, model_dir=model_dir, seed=seed)
     if include_f4:
         agents["F4 HRL (Semi-MDP)"] = HRLAgent(env, model_dir=model_dir, seed=seed + 1)
+    if include_f5:
+        agents["F5 Online RL (Drift-Aware)"] = OnlineRLGuiAgent(env, model_dir=model_dir, seed=seed)
     return agents
