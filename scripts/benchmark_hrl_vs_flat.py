@@ -31,9 +31,13 @@ if str(ROOT) not in sys.path:
 from src.env import EnvConfig, ThermalGPUEnv
 from src.eval.benchmark_runner import build_agents
 from src.gui.agent_bridge import HRLAgent, load_f2_checkpoints
+from src.hrl.high_level_manager import HighLevelManager, OperatingMode
+from src.hrl.low_level_executor import LowLevelExecutor
+from src.hrl.semi_mdp_wrapper import SemiMDPWrapper
 
 SEEDS = list(range(100, 120))
 MAX_STEPS = 240
+MAX_OPTION_DURATION = 20
 OPTION_NAMES = ("ECO_POWER_CAP", "BALANCED_SLA", "MAX_THROUGHPUT")
 
 
@@ -67,41 +71,50 @@ def _evaluate_agent(agent_key: str) -> dict:
 
     for seed in SEEDS:
         env = ThermalGPUEnv(EnvConfig(max_steps=MAX_STEPS))
-        agent = _build_eval_agents(env, seed=seed)[agent_key]
-        if hasattr(agent, "reset"):
-            agent.reset(seed=seed)
+        if agent_key == "hrl_agent":
+            manager = HighLevelManager(gamma=0.99, option_horizon=MAX_OPTION_DURATION, seed=seed)
+            executor = LowLevelExecutor(gamma=0.99, seed=seed)
+            manager.load(ROOT / "models" / "hrl_manager.npy")
+            executor.load(ROOT / "models" / "hrl_executor.npy")
+            wrapper = SemiMDPWrapper(env, gamma=0.99)
+            _, info = wrapper.reset(seed=seed)
+            macro_state = manager.discretize_macro_state(info)
+            throttled_steps = 0
+            done = False
 
-        obs, info = env.reset(seed=seed)
-        total_reward = 0.0
-        throttled_steps = 0
-        last_option: str | None = None
-        cur_tau = 0
-        done = False
+            while not done:
+                option = manager.select_option(macro_state, explore=False)
+                opt_name = OperatingMode(option).name
+                option_counts[opt_name] = option_counts.get(opt_name, 0) + 1
+                _, _, tau, terminated, truncated, next_info = wrapper.step_option(
+                    option=option,
+                    executor=executor,
+                    max_duration=MAX_OPTION_DURATION,
+                    explore=False,
+                )
+                option_taus.append(int(tau))
+                throttled_steps += int(next_info.get("option_throttled_racks", 0))
+                macro_state = manager.discretize_macro_state(next_info)
+                info = next_info
+                done = bool(terminated or truncated)
 
-        while not done:
-            if agent_key == "hrl_agent":
+            total_reward = float(info.get("hrl_total_reward", 0.0))
+        else:
+            agent = _build_eval_agents(env, seed=seed)[agent_key]
+            if hasattr(agent, "reset"):
+                agent.reset(seed=seed)
+
+            obs, info = env.reset(seed=seed)
+            total_reward = 0.0
+            throttled_steps = 0
+            done = False
+
+            while not done:
                 action = agent.select_action(obs, info, explore=False)
-                opt = getattr(agent, "_option", None)
-                opt_name = opt.name if opt is not None else None
-                if opt_name is not None:
-                    option_counts[opt_name] = option_counts.get(opt_name, 0) + 1
-                    if opt_name != last_option:
-                        if cur_tau > 0:
-                            option_taus.append(cur_tau)
-                        cur_tau = 1
-                        last_option = opt_name
-                    else:
-                        cur_tau += 1
-            else:
-                action = agent.select_action(obs, info, explore=False)
-
-            obs, reward, terminated, truncated, info = env.step(action)
-            total_reward += float(reward)
-            throttled_steps += int(sum(g.throttled and not g.offline for g in env.dc.gpus))
-            done = bool(terminated or truncated)
-
-        if agent_key == "hrl_agent" and cur_tau > 0:
-            option_taus.append(cur_tau)
+                obs, reward, terminated, truncated, info = env.step(action)
+                total_reward += float(reward)
+                throttled_steps += int(sum(g.throttled and not g.offline for g in env.dc.gpus))
+                done = bool(terminated or truncated)
 
         completed = len(env.completed)
         dropped = int(env.jobs_dropped)

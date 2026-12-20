@@ -24,8 +24,8 @@
   "max_steps": 240,
   "agents": {
     "hrl_agent": {
-      "episode_reward_mean": -74.06306152128471,
-      "episode_reward_std": 31.562016372087594,
+      "episode_reward_mean": -29.425882593902987,
+      "episode_reward_std": 2.201572735368806,
       "sla_rate_mean": 1.0,
       "sla_rate_std": 0.0,
       "success_rate_mean": 1.0,
@@ -34,16 +34,16 @@
       "throttled_gpu_steps_std": 0.0,
       "thermal_violations_mean": 0.0,
       "thermal_violations_std": 0.0,
-      "total_energy_kwh_mean": 39.564561521284695,
-      "total_energy_kwh_std": 3.2332771795096122,
-      "pue_mean": 2.246453974438863,
-      "pue_std": 0.158629197485164,
+      "total_energy_kwh_mean": 37.32888259390299,
+      "total_energy_kwh_std": 2.053268179075178,
+      "pue_mean": 1.7123128075649923,
+      "pue_std": 0.05030432003040598,
       "option_selection_counts": {
         "ECO_POWER_CAP": 0,
-        "BALANCED_SLA": 0,
-        "MAX_THROUGHPUT": 4800
+        "BALANCED_SLA": 207,
+        "MAX_THROUGHPUT": 33
       },
-      "mean_option_duration_tau": 240.0
+      "mean_option_duration_tau": 20.0
     },
     "flat_q_learning": {
       "episode_reward_mean": -27.632952343147327,
@@ -111,12 +111,12 @@
     }
   },
   "delta_vs_flat_q_learning": {
-    "episode_reward_delta": -46.430109178137386,
+    "episode_reward_delta": -1.79293025075566,
     "sla_rate_delta": 0.0,
     "success_rate_delta": 0.0,
     "throttled_gpu_steps_delta": -125.85,
     "thermal_violations_delta": 0.0,
-    "total_energy_kwh_delta": 9.429609178137369,
-    "pue_delta": 0.8662231133835254
+    "total_energy_kwh_delta": 7.193930250755663,
+    "pue_delta": 0.3320819465096545
   }
 }
