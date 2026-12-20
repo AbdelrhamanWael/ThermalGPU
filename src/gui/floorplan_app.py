@@ -14,8 +14,11 @@ import threading
 import time
 import tkinter as tk
 from tkinter import ttk
+from dataclasses import replace
 from typing import Any, Mapping, Optional
 
+from src.env import AdaptiveConfig, EnvConfig, Event, ThermalGPUEnv
+from src.env.auto_difficulty import AutoDifficultyConfig, AutoDifficultyController
 from src.gui.agent_bridge import EnvBridge, build_agent_registry
 from src.gui.heatmap_renderer import (
     GPU_COLORS, GPU_RUNNING, GPU_THROTTLED, GPU_OFFLINE,
@@ -29,16 +32,45 @@ BG, PANEL, TXT = "#12151c", "#1c212b", "#e6e9ef"
 LISTEN_SECONDS = 3.0
 THERMAL_ALERT_COOLDOWN_SECONDS = 30.0
 
+ENV_PRESETS: dict[str, Optional[AdaptiveConfig]] = {
+    "Static": None,
+    "Adaptive (Random)": AdaptiveConfig(
+        day_night_amplitude=6.0,
+        random_events=True,
+        difficulty=0.5,
+        base_event_rate=0.015,
+    ),
+    "Adaptive (Fault)": AdaptiveConfig(
+        day_night_amplitude=6.0,
+        random_events=False,
+        events=(Event(type="cooling_failure", start=40, duration=320, magnitude=0.55, target=2),),
+    ),
+    "Auto-Difficulty": AdaptiveConfig(
+        day_night_amplitude=6.0,
+        random_events=True,
+        difficulty=0.30,
+        base_event_rate=0.015,
+    ),
+}
+
 
 class App(tk.Tk):
     def __init__(self, bridge: Optional[EnvBridge] = None,
                  agents: Optional[Mapping[str, Any]] = None,
                  voice_model: str = DEFAULT_MODEL_PATH,
-                 seed: Optional[int] = None) -> None:
+                 seed: Optional[int] = None,
+                 env_preset: str = "Static") -> None:
         super().__init__()
         self.title("ThermalGPU - Data Center Floorplan")
         self.configure(bg=BG)
         self.bridge = bridge or EnvBridge(seed=seed)
+        self._base_cfg: EnvConfig = self.bridge.env.cfg
+        self._initial_env_preset = env_preset if env_preset in ENV_PRESETS else "Static"
+        self._auto_diff: Optional[AutoDifficultyController] = (
+            AutoDifficultyController(AutoDifficultyConfig(initial_difficulty=0.30, window_size=2))
+            if self._initial_env_preset == "Auto-Difficulty"
+            else None
+        )
         env = self.bridge.env
         self.agents = dict(agents) if agents is not None else build_agent_registry(env)
         if not self.agents:
@@ -121,6 +153,12 @@ class App(tk.Tk):
                           state="readonly", width=26)
         cb.pack(side="left", padx=6)
         cb.bind("<<ComboboxSelected>>", lambda e: self.reset_episode())
+        tk.Label(ctl, text="Env:", bg=BG, fg=TXT).pack(side="left", padx=(6, 2))
+        self.env_var = tk.StringVar(value=self._initial_env_preset)
+        env_cb = ttk.Combobox(ctl, textvariable=self.env_var, values=list(ENV_PRESETS),
+                              state="readonly", width=18)
+        env_cb.pack(side="left", padx=(0, 6))
+        env_cb.bind("<<ComboboxSelected>>", lambda e: self._on_env_changed())
         for txt, fn in [("Start / Pause", self.toggle_pause), ("Step", self.single_step),
                         ("Reset", self.reset_episode)]:
             ttk.Button(ctl, text=txt, command=fn).pack(side="left", padx=3)
@@ -283,6 +321,44 @@ class App(tk.Tk):
             self._tick_after_id = None
             self._schedule_tick(interval)
 
+    def _rebind_agents(self, env: ThermalGPUEnv) -> None:
+        for agent in self.agents.values():
+            bind_fn = getattr(agent, "bind_env", None)
+            if callable(bind_fn):
+                try:
+                    bind_fn(env)
+                except Exception:
+                    pass
+            elif hasattr(agent, "env"):
+                try:
+                    agent.env = env
+                except Exception:
+                    pass
+            wrapper = getattr(agent, "wrapper", None)
+            if wrapper is not None and hasattr(wrapper, "env"):
+                try:
+                    wrapper.env = env
+                except Exception:
+                    pass
+
+    def _on_env_changed(self, preset: Optional[str] = None) -> None:
+        if preset is not None and preset in ENV_PRESETS:
+            self.env_var.set(preset)
+        chosen = self.env_var.get()
+        adaptive = ENV_PRESETS.get(chosen)
+        if chosen == "Auto-Difficulty":
+            self._auto_diff = AutoDifficultyController(
+                AutoDifficultyConfig(initial_difficulty=0.30, window_size=2)
+            )
+            adaptive = self._auto_diff.build_adaptive_config(adaptive)  # type: ignore[arg-type]
+        else:
+            self._auto_diff = None
+        new_cfg = replace(self._base_cfg, adaptive=adaptive)
+        self.bridge.env = ThermalGPUEnv(new_cfg)
+        self._rebind_agents(self.bridge.env)
+        self.reset_episode(reset_metrics=True)
+        self.log(f"Environment switched to: {chosen}")
+
     def reset_episode(self, *, reset_metrics: bool = True) -> None:
         self.obs, self.info = self.bridge.reset()
         self._reset_agents()
@@ -364,7 +440,20 @@ class App(tk.Tk):
             self.episodes += 1
             ok = int(info.get("jobs_dropped", 0)) == 0
             self.successes += int(ok)
+            completed = len(self.bridge.env.completed)
+            dropped = int(self.bridge.env.jobs_dropped)
+            finished = completed + dropped
+            ep_sla = float(completed / finished) if finished > 0 else 1.0
             self.log("Episode finished: " + ("success." if ok else "jobs were dropped."))
+            if self._auto_diff is not None:
+                old_d = self._auto_diff.difficulty
+                new_d = self._auto_diff.record_episode(self.bridge.total_reward, ep_sla)
+                base_adaptive = ENV_PRESETS["Auto-Difficulty"]
+                if base_adaptive is not None:
+                    new_adaptive = self._auto_diff.build_adaptive_config(base_adaptive)
+                    self.bridge.env = ThermalGPUEnv(replace(self._base_cfg, adaptive=new_adaptive))
+                    self._rebind_agents(self.bridge.env)
+                self.log(f"Auto-difficulty: {old_d:.2f} -> {new_d:.2f}")
             # Preserve the aggregate success counters across automatic episodes.
             self.reset_episode(reset_metrics=False)
             return
@@ -488,12 +577,18 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="ThermalGPU 2D Floorplan GUI")
     parser.add_argument("--tariff", action="store_true",
                         help="Enable dynamic peak/off-peak electricity tariff in EnvConfig")
+    parser.add_argument("--env", choices=list(ENV_PRESETS), default="Static",
+                        help="Initial environment preset")
     parser.add_argument("--seed", type=int, default=None, help="Optional RNG seed")
     args = parser.parse_args()
 
-    cfg = EnvConfig(tariff=TariffConfig(enabled=True)) if args.tariff else EnvConfig()
+    adaptive = ENV_PRESETS[args.env]
+    cfg = EnvConfig(
+        tariff=TariffConfig(peak_multiplier=2.2, peak_steps=40, cycle_steps=80) if args.tariff else TariffConfig(),
+        adaptive=adaptive,
+    )
     bridge = EnvBridge(config=cfg, seed=args.seed)
-    App(bridge=bridge, seed=args.seed).mainloop()
+    App(bridge=bridge, seed=args.seed, env_preset=args.env).mainloop()
 
 
 if __name__ == "__main__":
